@@ -109,3 +109,37 @@ func TestCountsAndHolds(t *testing.T) {
 		t.Fatalf("lifting twice: %v", err)
 	}
 }
+
+// A host's numbers count every target on it: a disk case is host:<host><mountpoint>, a service case host:<host>/<service>.
+// A host whose name only starts with the same letters, or matches as a LIKE pattern would, is another host.
+func TestCountsCoverEveryTargetOnTheHost(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	open := func(target string) string {
+		t.Helper()
+		k := Key{Kind: "target", Value: "disk_low/" + target}
+		id, _, err := s.OpenCase(ctx, NewCase{Kind: "disk_low", Target: target, Keys: []Key{k}, Canonical: k}, "m", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = s.MoveCase(ctx, id, cases.HandedOver, cases.ByDetector, "", "m", "")
+		_ = s.MoveCase(ctx, id, cases.Planned, cases.ByAct, "", "triage/cycle", "")
+		return id
+	}
+	for _, target := range []string{"host:x3/", "host:x3/home", "host:x3", "host:x3a/", "host:x3_/", "host:x/"} {
+		id := open(target)
+		r := rec(id)
+		r.Params = map[string]string{"host": "h"}
+		if _, err := s.ApplyPlan(ctx, r, cases.Executing, "", target, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	n, err := s.Counts(ctx, "backup.rerun", "host:x3/", "x3", now.Add(-time.Hour), now, 15*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.HostHour != 3 || n.HostNewCases != 3 || n.TargetToday != 1 {
+		t.Fatalf("counts on x3 %+v, want HostHour 3, HostNewCases 3, TargetToday 1", n)
+	}
+}

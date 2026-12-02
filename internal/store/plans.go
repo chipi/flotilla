@@ -211,7 +211,8 @@ func (s *Store) Holds(ctx context.Context, now time.Time, all bool) ([]Hold, err
 
 // ExecutionCounts are the numbers policy's limits read (RFC-0004 §5.3), from the cases' timelines: an
 // execution is a case moved to executing; a failed or unknown one, a case moved from executing to
-// escalated. v1 targets are hosts ("host:<name>"), so a host's executions are its target's.
+// escalated. v1 targets are on hosts: "host:<name>", or "host:<name>/<what>" (a mountpoint, a service), so a host's
+// numbers count every target on it.
 type ExecutionCounts struct {
 	TargetToday, HostHour, PlatformHour, FailedHour, HostNewCases int
 }
@@ -223,13 +224,16 @@ func (s *Store) Counts(ctx context.Context, action, target, host string, dayStar
 		return s.rdb.QueryRowContext(ctx, query, args...).Scan(dst)
 	}
 	hostTarget := "host:" + host
+	// on the host: its own target or one under it (substr, not LIKE: a name may hold '_')
+	onHost := `(c.target = ? OR substr(c.target, 1, ?) = ?)`
+	onHostArgs := []any{hostTarget, len(hostTarget) + 1, hostTarget + "/"}
 	if err := q(&c.TargetToday, `SELECT COUNT(*) FROM case_events e JOIN cases c ON c.id = e.case_id
 		WHERE e.kind = 'case.executing' AND c.target = ? AND e.at >= ?
 		AND EXISTS (SELECT 1 FROM plans p WHERE p.case_id = c.id AND p.action = ?)`, target, dayStart.UTC().Format(ts), action); err != nil {
 		return c, err
 	}
 	if err := q(&c.HostHour, `SELECT COUNT(*) FROM case_events e JOIN cases c ON c.id = e.case_id
-		WHERE e.kind = 'case.executing' AND c.target = ? AND e.at >= ?`, hostTarget, hour); err != nil {
+		WHERE e.kind = 'case.executing' AND `+onHost+` AND e.at >= ?`, append(onHostArgs, hour)...); err != nil {
 		return c, err
 	}
 	if err := q(&c.PlatformHour, `SELECT COUNT(*) FROM case_events WHERE kind = 'case.executing' AND at >= ?`, hour); err != nil {
@@ -239,8 +243,8 @@ func (s *Store) Counts(ctx context.Context, action, target, host string, dayStar
 		cases.Executing, hour); err != nil {
 		return c, err
 	}
-	if err := q(&c.HostNewCases, `SELECT COUNT(*) FROM cases WHERE target = ? AND opened_at >= ?`,
-		hostTarget, now.Add(-incidentWindow).UTC().Format(ts)); err != nil {
+	if err := q(&c.HostNewCases, `SELECT COUNT(*) FROM cases c WHERE `+onHost+` AND c.opened_at >= ?`,
+		append(onHostArgs, now.Add(-incidentWindow).UTC().Format(ts))...); err != nil {
 		return c, err
 	}
 	return c, nil

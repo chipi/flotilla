@@ -127,9 +127,11 @@ func (d Decision) String() string {
 	return string(b)
 }
 
-// HostOf is the host a target lives on: "host:host-01" is on host-01. Only host targets exist in v1.
+// HostOf is the host a target lives on: "host:host-01", "host:host-01/var" (a disk) and "host:host-01/vllm" (a service)
+// are on host-01. Only host targets exist in v1.
 func HostOf(target string) string {
 	if h, ok := strings.CutPrefix(target, "host:"); ok {
+		h, _, _ = strings.Cut(h, "/")
 		return h
 	}
 	return ""

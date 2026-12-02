@@ -121,6 +121,12 @@ func TestHostOf(t *testing.T) {
 	if HostOf("host:host-01") != "host-01" || HostOf("container:host-01/x") != "" {
 		t.Fatal("HostOf")
 	}
+	// a disk case is host:<instance><mountpoint>, a service case host:<instance>/<service>: the host is before the first /
+	for target, want := range map[string]string{"host:host-01/": "host-01", "host:host-01/var/log": "host-01", "host:host-01/vllm8003": "host-01", "host:/x": ""} {
+		if got := HostOf(target); got != want {
+			t.Errorf("HostOf(%q) = %q, want %q", target, got, want)
+		}
+	}
 }
 
 // Which ceiling caps which executor (ADR-0017): a host action stops at the host executor's, a routine action at the
