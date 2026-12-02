@@ -8,7 +8,9 @@ description: >-
   and never counts as clear, and a group that was reported stays reported until the hold has passed. A group stays reported
   until clear_after readings in a row are clear. The detection carries free bytes, size, free ratio, the rate in bytes a day
   (signed), the time to full in hours (null when not shrinking) and which trigger fired (rate or floor). flotillad opens a case
-  per group and clears it when a run no longer reports it. Code only: no model, nothing outward.
+  per group and clears it when a run no longer reports it. A one-off drop in free bytes (a large file written in one step) reads
+  as a steep trend until it leaves the window, so it opens a rate case, whose trigger and rate say so, and the case closes about
+  a window later. Code only: no model, nothing outward.
 consumes: {every: true}
 emits: [detection]
 hands_to: []

@@ -116,7 +116,7 @@ class Unknown(unittest.TestCase):
             self.assertTrue(c.reported)
         # and what it carries is the last reading, not a guess
         self.assertEqual(cases[-1].last.trigger, "rate")
-        self.assertEqual(cases[-1].last.t, 0)
+        self.assertEqual(cases[-1].last.at, 0)
 
     def test_unknown_is_never_clear_not_even_after_many_steps(self):
         pts = series(24, lambda h: 800 - 10 * h)
@@ -151,13 +151,14 @@ class Unknown(unittest.TestCase):
         self.assertTrue(cases[-1].reported)
 
     def test_unknown_breaks_the_run_of_clear_readings(self):
-        # 15 low readings, then healthy ones with the 17th missing: clear, unknown, clear is not two in a row
-        times = [i * 300 for i in range(25)]
-        pts = [(t, (50 if i < 15 else 500) * GB, SIZE) for i, t in enumerate(times) if i != 16]
-        p = disk_trend.Params(window=2 * HOUR, horizon=72 * HOUR, floor=0.10, clear_after=2, step=300)
+        # 15 low readings, then healthy ones with the 17th and 18th missing. One missing point reads as the previous one (within a step),
+        # two in a row are unknown: clear, clear, unknown, clear, clear is not three in a row, so the case closes at the third after it
+        times = [i * 300 for i in range(26)]
+        pts = [(t, (50 if i < 15 else 500) * GB, SIZE) for i, t in enumerate(times) if i not in (16, 17)]
+        p = disk_trend.Params(window=2 * HOUR, horizon=72 * HOUR, floor=0.10, clear_after=3, step=300)
         cases = disk_trend.replay(pts, times, p)
-        self.assertEqual(cases[16].reading.status, "unknown")
-        self.assertEqual([c.reported for c in cases[15:20]], [True, True, True, False, False])
+        self.assertEqual([c.reading.status for c in cases[15:20]], ["clear", "clear", "unknown", "clear", "clear"])
+        self.assertEqual([c.reported for c in cases[15:21]], [True, True, True, True, True, False])
 
 
 class Hysteresis(unittest.TestCase):
@@ -467,6 +468,219 @@ class Replay(unittest.TestCase):
     def test_input_with_no_matching_series_is_refused(self):
         with self.assertRaises(SystemExit):
             self.run_it("--avail-metric", "nope", "--size-metric", "nada")
+
+
+class Alignment(unittest.TestCase):
+    """VictoriaMetrics's query_range answers on multiples of the step whatever start is sent, so the monitor snaps its grid to them and
+    matches each step to the newest point at or before it, within one step."""
+    NOW = 10 * DAY + 123      # off the grid
+
+    def pts(self, f, hours=24, drop=0):
+        end = self.NOW // STEP * STEP
+        n = int(hours * HOUR / STEP)
+        return [(end - (n - i) * STEP, f(i * STEP / HOUR)) for i in range(1, n + 1 - drop)]
+
+    def go(self, group_points, now=None, **over):
+        cfg = mm.parse_config(dict(ENV, **over), kind="disk_low")
+        free, size = rows(group_points)
+        start, steps = mm.grid(self.NOW if now is None else now, cfg)
+        return mm.run(cfg, free, size, steps)
+
+    def test_the_grid_and_the_query_start_are_multiples_of_the_step(self):
+        cfg = mm.parse_config(ENV, kind="disk_low")
+        for now in (10 * DAY, 10 * DAY + 1, 10 * DAY + 599, 10 * DAY + 123.7):
+            start, steps = mm.grid(now, cfg)
+            self.assertEqual(start % STEP, 0, now)
+            self.assertTrue(all(t % STEP == 0 for t in steps), now)
+            self.assertEqual(steps[-1], int(now) // STEP * STEP, now)
+            self.assertGreaterEqual(steps[0], steps[-1] - cfg.hold)
+            self.assertLess(steps[0], steps[-1] - cfg.hold + STEP)
+            self.assertLessEqual(start, steps[0] - cfg.trend.window)
+
+    def test_a_five_percent_group_opens_on_the_floor_whatever_the_clock(self):
+        found, _ = self.go([(labels(), self.pts(lambda h: 50))])
+        self.assertEqual([(d["target"], d["data"]["trigger"], d["data"]["unknown"]) for d in found], [("host:host-a/", "floor", False)])
+
+    def test_a_shrinking_group_opens_on_the_rate_whatever_the_clock(self):
+        found, _ = self.go([(labels(), self.pts(lambda h: 800 - 10 * h))])
+        self.assertEqual([(d["data"]["trigger"], d["data"]["unknown"]) for d in found], [("rate", False)])
+
+    def test_a_missing_point_within_one_step_still_reads_known(self):
+        found, _ = self.go([(labels(), self.pts(lambda h: 50, drop=1))])
+        self.assertEqual([(d["data"]["trigger"], d["data"]["unknown"]) for d in found], [("floor", False)])
+
+    def test_two_missing_points_in_a_row_read_unknown_and_an_open_case_stays_open(self):
+        found, _ = self.go([(labels(), self.pts(lambda h: 50, drop=2))])
+        self.assertEqual([(d["data"]["unknown"], d["data"]["trigger"]) for d in found], [(True, "floor")])
+
+    def test_the_reading_names_the_time_of_the_point_it_used(self):
+        r = disk_trend.read([(100, 5 * GB, SIZE), (700, 6 * GB, SIZE)], [100, 700], 1200, trend(step=600))
+        self.assertEqual((r.status, r.at), ("trigger", 700))
+        self.assertEqual(disk_trend.read([(100, 5 * GB, SIZE)], [100], 1200, trend(step=600)).status, "unknown")
+
+    def test_the_window_includes_the_point_at_its_start(self):
+        # 12 points 300s apart span 3300s: a window of exactly that holds all 12 only when the point at t - window counts
+        pts = [(i * 300, 500 * GB, SIZE) for i in range(12)]
+        r = disk_trend.read(pts, [t for t, _, _ in pts], 3300, trend(window=3300, step=300))
+        self.assertEqual(r.status, "clear", r)
+        self.assertEqual(r.rate_per_day, 0)
+
+    def test_the_monitor_queries_from_a_snapped_start_to_now(self):
+        queries = []
+
+        def qm(expr, start, end, step, **kw):
+            queries.append((start, end, step))
+            return []
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        env = dict(ENV, VM_URL="http://vm:8428", FLOTILLA_PLAN_FILE=os.path.join(d, "plan.json"))
+        with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(common, "query_matrix", qm), \
+                mock.patch("time.time", return_value=float(self.NOW)), contextlib.redirect_stdout(io.StringIO()):
+            mm.main(["--kind", "disk_low"])
+        self.assertEqual(len(queries), 2)
+        for start, end, step in queries:
+            self.assertEqual((start % STEP, end, step), (0, self.NOW, STEP))
+
+
+class OneOffStep(unittest.TestCase):
+    def test_a_500_gb_drop_in_one_step_opens_a_rate_case_until_the_step_leaves_the_window(self):
+        # 900 GB free for 30 hours, 500 GB written in one step, 400 GB free for 50 more hours
+        n_before, n_after = 30 * 6, 50 * 6
+        pts = [(i * STEP, (900 if i < n_before else 400) * GB, SIZE) for i in range(n_before + n_after)]
+        cases = disk_trend.replay(pts, [t for t, _, _ in pts], P)
+        opened = [i for i, c in enumerate(cases) if c.reported]
+        self.assertTrue(opened, "a step reads as a steep trend until it leaves the window")
+        first, final = cases[opened[0]], cases[-1]
+        self.assertEqual((first.reading.trigger, first.reading.status), ("rate", "trigger"))
+        self.assertLess(first.reading.rate_per_day, 0)
+        self.assertLess(first.reading.ttf_hours, 72)
+        self.assertFalse(final.reported)
+        # it closes once the step has left the 24h window, and not before the step is nearly out of it
+        closed_at = next(i for i in range(opened[0], len(cases)) if not cases[i].reported)
+        step_at = n_before * STEP
+        self.assertGreater(cases[closed_at].t - step_at, 20 * HOUR)
+        self.assertLessEqual(cases[closed_at].t - step_at, 26 * HOUR)
+        self.assertFalse(any(c.reported for c in cases[closed_at:]))
+
+
+class Measure(unittest.TestCase):
+    def detection(self, pts):
+        cfg = mm.parse_config(ENV, kind="disk_low")
+        free, size = rows([(labels(), pts)])
+        start, steps = mm.grid(10 * DAY, cfg)
+        found, _ = mm.run(cfg, free, size, steps)
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    def pts(self, f):
+        return [(10 * DAY - (144 - i) * STEP, f(i * STEP / HOUR)) for i in range(1, 145)]
+
+    def test_a_rate_case_measures_the_time_to_full_against_the_horizon(self):
+        d = self.detection(self.pts(lambda h: 800 - 10 * h))
+        m = d["data"]["measure"]
+        self.assertEqual((m["name"], m["threshold"], m["source"]), ("time_to_full_hours", 72.0, {"block": "metric-monitor@3", "param": "horizon"}))
+        self.assertAlmostEqual(m["value"], 56, delta=0.5)
+        self.assertEqual(m["value"], d["data"]["time_to_full_hours"])
+
+    def test_a_floor_case_measures_the_free_ratio_against_the_floor(self):
+        m = self.detection(self.pts(lambda h: 50))["data"]["measure"]
+        self.assertEqual((m["name"], m["value"], m["threshold"], m["source"]["param"]), ("free_ratio", 0.05, 0.1, "floor"))
+
+    def test_a_case_that_is_held_after_a_rate_trigger_still_measures_numbers(self):
+        # unknown after a rate trigger: the last reading's time to full is what the case carries
+        cfg = mm.parse_config(ENV, kind="disk_low")
+        pts = [(10 * DAY - 3 * HOUR - (144 - i) * STEP, (800 - 10 * i * STEP / HOUR) * GB) for i in range(1, 145)]
+        free, size = rows([(labels(), [(t, v / GB) for t, v in pts])])
+        found, _ = mm.run(cfg, free, size, mm.grid(10 * DAY, cfg)[1])
+        d = found[0]["data"]
+        self.assertTrue(d["unknown"])
+        self.assertEqual(d["measure"]["name"], "time_to_full_hours")
+
+
+class Plain(unittest.TestCase):
+    def test_a_trailing_newline_is_refused_everywhere_a_value_reaches_a_query(self):
+        import free_ratio
+        for name, rx in (("metric", free_ratio.METRIC_RE), ("label", free_ratio.LABEL_RE), ("instance", free_ratio.INSTANCE_RE),
+                         ("mount", free_ratio.MOUNT_RE), ("regex", free_ratio.REGEX_RE), ("fraction", free_ratio.FRACTION_RE)):
+            good = {"metric": "node_x", "label": "instance", "instance": "host-a", "mount": "/data", "regex": "tmpfs|overlay",
+                    "fraction": "0.15"}[name]
+            self.assertTrue(rx.match(good), name)
+            self.assertFalse(rx.match(good + "\n"), name)
+        for bad in ("host-a\n", "x\n"):
+            with self.assertRaises(common.ConfigError):
+                free_ratio.plain_instance(bad)
+        with self.assertRaises(common.ConfigError):
+            free_ratio.plain_mountpoint("/data\n")
+        with self.assertRaises(common.ConfigError):
+            free_ratio.check_exclude({"fstype": "tmpfs\n"})
+        with self.assertRaises(common.ConfigError):
+            mm.parse_config(ENV, kind="disk_low\n")
+
+    def test_a_param_with_a_trailing_newline_is_refused_by_the_monitor(self):
+        for over in ({"MONITOR_METRIC": "node_x\n"}, {"MONITOR_GROUP_BY": "instance,mountpoint\n"}):
+            try:
+                c = mm.parse_config(dict(ENV, **over), kind="disk_low")
+            except common.ConfigError:
+                continue
+            self.assertNotIn("\n", c.metric + "".join(c.group_by))     # stripped, never passed on
+
+
+class Cost(unittest.TestCase):
+    def test_the_default_config_is_inside_the_bound_and_a_week_of_hold_at_a_fine_step_is_not(self):
+        c = mm.parse_config(ENV, kind="disk_low")
+        self.assertLessEqual(mm.cost(c), mm.MAX_COST)
+        for over in ({"MONITOR_STEP": "1m", "MONITOR_HOLD": "7d"}, {"MONITOR_WINDOW": "7d", "MONITOR_HOLD": "30d"},
+                     {"MONITOR_STEP": "5m", "MONITOR_WINDOW": "3d", "MONITOR_HOLD": "7d"}):
+            with self.assertRaises(common.ConfigError, msg=over):
+                mm.parse_config(dict(ENV, **over), kind="disk_low")
+
+    def test_the_defaults_for_50_groups_with_full_history_evaluate_far_inside_the_timeout(self):
+        # measured 1.2s here (the table beside MAX_COST); the bound is 12x that cost, so 10s here is the same order of margin
+        import time
+        c = mm.parse_config(ENV, kind="disk_low")
+        n = (c.hold + c.trend.window) // STEP
+        pts = [(10 * DAY - (n - i) * STEP, 400 - (i % 200) * 0.01) for i in range(n + 1)]
+        free, size = rows([(labels(f"h{i}", "/"), pts) for i in range(50)])
+        t0 = time.time()
+        mm.run(c, free, size, mm.grid(10 * DAY, c)[1])
+        self.assertLess(time.time() - t0, 10)
+
+
+class Parity(unittest.TestCase):
+    """The replay's number at a time is the live monitor's number at that time, on the same data."""
+
+    def test_the_replay_decides_exactly_as_the_live_monitor_does_at_each_time(self):
+        end = 6 * DAY
+        pts = []
+        for inst, f in (("a", lambda h: 600 - 5 * h), ("b", lambda h: 500), ("c", lambda h: 300 - 4 * h if h < 50 else 120)):
+            pts.append((inst, [(i * STEP, f(i * STEP / HOUR)) for i in range(end // STEP + 1)]))
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for name, scale in (("avail", None), ("size", SIZE)):
+            res = [{"metric": {"__name__": f"node_filesystem_{name}_bytes", "instance": inst, "mountpoint": "/"},
+                    "values": [[t, str(v * GB if scale is None else scale)] for t, v in series_]} for inst, series_ in pts]
+            with open(os.path.join(d, name + ".json"), "w") as f:
+                json.dump({"status": "success", "data": {"result": res}}, f)
+        args = ["--hold", "2d", "--window", "24h", "--horizon", "72h", "--open-after", "3", "--clear-after", "2"]
+        ns = replay.parse(args + [os.path.join(d, "avail.json"), os.path.join(d, "size.json")])
+        series_, times = replay.collect(ns.files, ns.avail_metric, ns.size_metric, None, None, ns.group_by)
+        groups, grid, cases, _, _ = replay.replay(series_, times, ns)
+        cfg = mm.parse_config(dict(ENV, MONITOR_HOLD="2d", MONITOR_CLEAR_AFTER="2", MONITOR_OPEN_AFTER="3"), kind="disk_low")
+        checked = 0
+        for i in range(0, len(grid), 37):
+            now = grid[i] + 77                                  # the live clock is never on the grid
+            free = [({"instance": inst, "mountpoint": "/"}, [(t, v * GB) for t, v in s if t <= grid[i]]) for inst, s in pts]
+            size = [({"instance": inst, "mountpoint": "/"}, [(t, SIZE) for t, v in s if t <= grid[i]]) for inst, s in pts]
+            found, _ = mm.run(cfg, free, size, mm.grid(now, cfg)[1])
+            live = {d_["data"]["labels"]["instance"]: (d_["data"]["trigger"], d_["data"]["unknown"], d_["data"]["held"]) for d_ in found}
+            want = {}
+            for key, g in groups.items():
+                c = cases[key][i]
+                if c.reported:
+                    want[key[0]] = (c.last.trigger or None, c.reading.status == "unknown", c.held)
+            self.assertEqual(live, want, grid[i])
+            checked += len(want)
+        self.assertGreater(checked, 5)
 
 
 if __name__ == "__main__":

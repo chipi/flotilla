@@ -4,13 +4,14 @@ A group's reading at a step is one of three, never two:
   trigger  free ratio below the floor ("floor"), or free bytes fitted linearly over the window shrink to nothing sooner than the
            horizon ("rate"). The floor wins when both hold
   clear    a reading was taken and neither holds
-  unknown  no point at the step, or too few points in the window to fit (MIN_POINTS, and a span of at least half the window)
+  unknown  no point within one step of the step, or too few points in the window to fit (MIN_POINTS, and a span of at least half the
+           window)
 
 Unknown is not clear: it never opens a case, never counts toward clear_after (it breaks the run of clear readings), and an open case
-stays open through it. The monitor keeps no state: the case is the replay of the group's own history, one reading per step, so a group
+stays open through it. The monitor keeps no state: the case is the fold of the group's own history, one reading per step, so a group
 that went dark stays reported until `hold` has passed since its last trigger. Python stdlib only.
 """
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 
 MIN_POINTS = 12         # a fit through fewer points is a guess; 12 is two hours at the default 10m step
@@ -37,10 +38,11 @@ class Params:
 
 @dataclass
 class Reading:
-    t: float
+    t: float                      # the step
     status: str                   # trigger | clear | unknown: trigger is a raw reading under the horizon or the floor, before the bands
     cleared: bool = False         # a clear reading that is also past the bands: the only kind that counts toward clear_after
     trigger: str = ""             # rate | floor, when status is trigger
+    at: float = None              # the time of the point the reading was taken from (the step's, or up to one step earlier)
     free: float = None
     size: float = None
     ratio: float = None
@@ -67,23 +69,26 @@ def fit_slope(pts):
     """Least-squares slope of free bytes per second over [(t, free, size)], or None for fewer than two distinct times."""
     n = len(pts)
     t0 = pts[0][0]
-    xs = [p[0] - t0 for p in pts]
-    mx = sum(xs) / n
+    mx = sum(p[0] - t0 for p in pts) / n
     my = sum(p[1] for p in pts) / n
-    sxx = sum((x - mx) ** 2 for x in xs)
-    if sxx == 0:
-        return None
-    return sum((x - mx) * (p[1] - my) for x, p in zip(xs, pts)) / sxx
+    sxx = sxy = 0.0
+    for p in pts:
+        dx = p[0] - t0 - mx
+        sxx += dx * dx
+        sxy += dx * (p[1] - my)
+    return None if sxx == 0 else sxy / sxx
 
 
 def read(points, times, t, p):
-    """The Reading of one group at time t. points is [(t, free, size)] sorted, times their times (for bisect)."""
+    """The Reading of one group at step t. points is [(t, free, size)] sorted, times their times (for bisect). The point is the newest at
+    or before t and no more than one step older (query_range answers on multiples of the step, and a scrape or two may be missing); the
+    window runs from t - window, that point included."""
     hi = bisect_right(times, t)
-    if hi == 0 or times[hi - 1] != t:
+    if hi == 0 or t - times[hi - 1] > p.step:
         return Reading(t, "unknown", why="no data at this step")
-    _, free, size = points[hi - 1]
+    at, free, size = points[hi - 1]
     ratio = free / size
-    win = points[bisect_right(times, t - p.window):hi]
+    win = points[bisect_left(times, t - p.window):hi]
     slope = None
     if len(win) >= MIN_POINTS and win[-1][0] - win[0][0] >= MIN_SPAN * p.window:
         slope = fit_slope(win)
@@ -91,7 +96,7 @@ def read(points, times, t, p):
     ttf = None
     if slope is not None and slope < 0:
         ttf = free / -slope / 3600
-    r = Reading(t, "clear", free=free, size=size, ratio=ratio, rate_per_day=rate, ttf_hours=ttf)
+    r = Reading(t, "clear", at=at, free=free, size=size, ratio=ratio, rate_per_day=rate, ttf_hours=ttf)
     if ratio < p.floor:
         r.status, r.trigger = "trigger", "floor"
     elif ttf is not None and ttf * 3600 < p.horizon:
@@ -114,12 +119,17 @@ class Case:
     clear_run: int
 
 
-def replay(points, steps, p):
-    """[Case] of one group, one per step in order: the state machine over the readings."""
+def readings(points, steps, p):
+    """[Reading] of one group, one per step. The fits are independent of where a fold starts, so a replay computes them once."""
     times = [x[0] for x in points]
+    return [read(points, times, t, p) for t in steps]
+
+
+def fold(rs, p, last_only=False):
+    """[Case] over the readings, oldest first: the state machine, which starts closed at the first reading. With last_only, the last Case."""
     opened, run, under, last, out = False, 0, 0, None, []
-    for t in steps:
-        r = read(points, times, t, p)
+    n = len(rs)
+    for i, r in enumerate(rs):
         if r.status == "trigger":
             run = 0
             if r.trigger == "floor":
@@ -137,5 +147,11 @@ def replay(points, steps, p):
             run, under = 0, 0
         if r.status != "unknown":
             last = r
-        out.append(Case(t, opened, r, last, opened and r.status == "clear", run))
-    return out
+        if not last_only or i == n - 1:
+            out.append(Case(r.t, opened, r, last, opened and r.status == "clear", run))
+    return out[-1] if last_only and out else out
+
+
+def replay(points, steps, p):
+    """[Case] of one group, one per step in order."""
+    return fold(readings(points, steps, p), p)

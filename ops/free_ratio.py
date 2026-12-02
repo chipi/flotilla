@@ -13,13 +13,14 @@ AVAIL_METRIC = "node_filesystem_avail_bytes"
 SIZE_METRIC = "node_filesystem_size_bytes"
 CONDITION = "free_ratio_below"
 WINDOW = "10m"                      # the newest sample within it is the reading: a scrape or two missed is not a missing disk
-METRIC_RE = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]{0,127}$")
-LABEL_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
-INSTANCE_RE = re.compile(r"^[A-Za-z0-9._-]{1,63}$")
-MOUNT_RE = re.compile(r"^/[A-Za-z0-9._/-]{0,119}$")
+# \Z, not $: a `$` also matches before a trailing newline, which would reach a query
+METRIC_RE = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]{0,127}\Z")
+LABEL_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}\Z")
+INSTANCE_RE = re.compile(r"^[A-Za-z0-9._-]{1,63}\Z")
+MOUNT_RE = re.compile(r"^/[A-Za-z0-9._/-]{0,119}\Z")
 # an exclusion's regex: what a Prometheus regex needs, never a quote, a backslash, a space, a brace or a control character
-REGEX_RE = re.compile(r"^[A-Za-z0-9._/:@%+=,|^$*()\[\]?-]{1,200}$")
-FRACTION_RE = re.compile(r"^0?\.[0-9]+$")
+REGEX_RE = re.compile(r"^[A-Za-z0-9._/:@%+=,|^$*()\[\]?-]{1,200}\Z")
+FRACTION_RE = re.compile(r"^0?\.[0-9]+\Z")
 MAX_TARGET = 120                    # flotillad's target: <kind>:<up to 120 characters>
 
 

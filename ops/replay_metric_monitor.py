@@ -15,8 +15,20 @@ the same history, one reading per --step, and print per group the transitions of
 
 v2 opens below --threshold (the registry action's free_ratio_below, default 0.15) and clears after --clear-after clear readings; a series
 that vanishes reads as clear to it. v3 uses --window, --horizon, --floor, --open-after, --clear-factor, --floor-clear and the same
---clear-after (default 2, the spec's). The summary counts each version's flaps: cases that opened and closed within 2h. The replay carries v3's state for the
-whole file: the live monitor's `hold` (how long a dark group stays reported) is not applied. Python stdlib only.
+--clear-after (default 2, the spec's). The summary counts each version's flaps: cases that opened and closed within 2h.
+
+v3's numbers are the live monitor's numbers. The replay uses the monitor's own functions (metric_monitor_v3.group_points, and
+disk_trend.readings and fold), on the grid the live monitor uses (multiples of the step), and the case printed at a time T is the fold of
+the readings from T - --hold (default 7d) to T, which is what a live run at T computes. It differs from a live run in these ways:
+  - the data: the live monitor's two queries are emulated from the saved answer. A sample answers the steps within 10m after it, as
+    last_over_time[10m] does; the smallest free and the largest size across the series of a group are taken per step. A saved answer on
+    a step coarser than --step repeats its samples, and one on a finer step is thinned
+  - `exclude` is not applied (the saved queries must already leave those series out), and neither are the live monitor's caps: 50
+    detections a run, and a group whose labels cannot make a case target
+  - the config bound on window, hold and step (metric_monitor_v3.MAX_COST) is not enforced here
+  - the flotillad side: a case is open here while the monitor reports the group, as flotillad opens and closes it, with no operator action
+v2 is not the live monitor's code path: it is metric_monitor.run() fed one reading at a time, with the last --clear-after readings as
+its history, which is how v2's live run reads them. Python stdlib only.
 """
 import argparse
 import json
@@ -78,7 +90,8 @@ def collect(files, avail_name, size_name, avail_file, size_file, group_by):
 
 
 def replay(series, times, args):
-    start, end = int(min(times)), int(max(times))
+    # the live monitor's grid: multiples of the step, as query_range answers
+    start, end = int(min(times)) // args.step * args.step, int(max(times)) // args.step * args.step
     grid = list(range(start, end + 1, args.step))
     groups = {}
     for s in series.values():
@@ -89,12 +102,21 @@ def replay(series, times, args):
         g["series"].append((resample(s["avail"], grid), resample(s["size"], grid)))
     p = disk_trend.Params(window=args.window, horizon=args.horizon, floor=args.floor, clear_after=args.clear_after, step=args.step,
                           open_after=args.open_after, clear_factor=args.clear_factor, floor_clear=args.floor_clear)
-    # v3 per group
+    # v3 as the live monitor decides it: the rows are what its two queries return (the group's smallest free, largest size, per step),
+    # grouped and read by the monitor's own functions. The fits are independent of where a fold starts, so each step's reading is taken
+    # once; the case at a time T is the fold of the readings from T - hold to T, which is what the live run at T computes
+    cfg3 = v3.Config(kind="disk_low", metric="a", size_metric="s", group_by=args.group_by, trend=p, hold=args.hold)
+    free_rows, size_rows = [], []
+    for g in groups.values():
+        free_rows.append((g["labels"], [(t, min(a[t] for a, _ in g["series"] if t in a)) for t in grid if any(t in a for a, _ in g["series"])]))
+        size_rows.append((g["labels"], [(t, max(s[t] for _, s in g["series"] if t in s)) for t in grid if any(t in s for _, s in g["series"])]))
+    points = v3.group_points(cfg3, free_rows, size_rows)
+    groups = {key: g for key, g in groups.items() if key in points}
+    hold_steps = args.hold // args.step
     cases = {}
-    for key, g in groups.items():
-        free = [(t, min(a[t] for a, _ in g["series"] if t in a)) for t in grid if any(t in a for a, _ in g["series"])]
-        size = [(t, max(s[t] for _, s in g["series"] if t in s)) for t in grid if any(t in s for _, s in g["series"])]
-        cases[key] = disk_trend.replay(disk_trend.merge_series(free, size), grid, p)
+    for key in groups:
+        rs = disk_trend.readings(points[key]["points"], grid, p)
+        cases[key] = [disk_trend.fold(rs[max(0, i - hold_steps):i + 1], p, last_only=True) for i in range(len(grid))]
     # v2 step by step, as the live monitor reads: the newest ratio of each group now, and the last clear_after readings
     cfg2 = v2.Config(kind="disk_low", action="replay", metric="a", size_metric="s", group_by=args.group_by,
                      clear_after=args.clear_after, step=args.step)
@@ -198,7 +220,7 @@ def lead(t2, cases, grid):
     return (grid[i] - grid[j]) / 3600
 
 
-def main(argv):
+def parse(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("files", nargs="*", help="query_range answers; series are told apart by __name__")
     ap.add_argument("--avail-file")
@@ -215,19 +237,28 @@ def main(argv):
     ap.add_argument("--open-after", type=int, default=3, help="v3: readings under the horizon in a row before the rate trigger opens")
     ap.add_argument("--clear-factor", type=float, default=1.5, help="v3: clears on the rate only past this x the horizon")
     ap.add_argument("--floor-clear", type=float, default=None, help="v3: clears on the floor only at this ratio (default floor + 0.02)")
+    ap.add_argument("--hold", default="7d", help="v3: how long a group that went dark stays reported (the live monitor's hold)")
     args = ap.parse_args(argv)
     args.group_by = args.group_by.split(",")
     args.step = v2.STEP_RE.match(args.step) and int(args.step[:-1]) * {"s": 1, "m": 60}[args.step[-1]]
-    env = {"MONITOR_WINDOW": args.window, "MONITOR_HORIZON": args.horizon, "MONITOR_FLOOR": str(args.floor)}
+    env = {"MONITOR_WINDOW": args.window, "MONITOR_HORIZON": args.horizon, "MONITOR_HOLD": args.hold}
     try:
         args.window = v3.duration(env, "MONITOR_WINDOW", "24h", 3600, 7 * 86400)
         args.horizon = v3.duration(env, "MONITOR_HORIZON", "72h", 3600, 30 * 86400)
+        args.hold = v3.duration(env, "MONITOR_HOLD", "7d", args.window, 30 * 86400)
     except Exception as e:
         raise SystemExit(str(e))
     if not args.step or not (args.files or args.avail_file) or not 0 < args.floor < 1 or not 0 < args.threshold < 1 or args.clear_after < 1 \
             or args.open_after < 1 or args.clear_factor < 1:
         raise SystemExit("need input files, a --step such as 10m, a floor and a threshold between 0 and 1, --clear-after and --open-after "
                          "of 1 or more, and a --clear-factor of 1 or more")
+    if args.floor_clear is not None and not args.floor <= args.floor_clear < 1:
+        raise SystemExit("--floor-clear is from the floor up to 1")
+    return args
+
+
+def main(argv):
+    args = parse(argv)
     series, times = collect(args.files, args.avail_metric, args.size_metric, args.avail_file, args.size_file, args.group_by)
     groups, grid, cases, reported2, ratios = replay(series, times, args)
     ev, summ = events(groups, grid, cases, reported2, ratios, args)
