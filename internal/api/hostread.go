@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/chipi/flotilla/internal/cases"
@@ -16,6 +18,7 @@ import (
 	"github.com/chipi/flotilla/internal/hostexec"
 	"github.com/chipi/flotilla/internal/hostlink"
 	"github.com/chipi/flotilla/internal/policy"
+	"github.com/chipi/flotilla/internal/spec"
 	"github.com/chipi/flotilla/internal/store"
 )
 
@@ -54,6 +57,62 @@ type HostReadResult struct {
 	Detail      string `json:"detail,omitempty"`
 }
 
+// bindRead is what ties a read to its case: the run is a live run of the routine that acts on the case's kind and stage
+// (a run token holds its routine, not a case, so the case's own acting routine is the binding), the action is one that
+// routine declares (HOST_READS in its command), and that routine may run now: its fleet not STOPped, it not paused, the
+// installation not frozen and its autonomy above record.
+func (s *Server) bindRead(ctx context.Context, c Caller, cs store.Case, action string) error {
+	if s.Sched == nil {
+		return problem(503, "no scheduler")
+	}
+	var j *spec.Routine
+	for _, r := range s.Sched.Routines() {
+		if r.Enabled && r.OnCase() == cs.Kind && r.OnStage() == cs.Stage && r.ID() == c.Run.Routine {
+			j = r
+			break
+		}
+	}
+	if j == nil {
+		return problem(403, "%s is not the routine that acts on case %s (%s, stage %q)", c.Run.Routine, cs.ID, cs.Kind, cs.Stage)
+	}
+	if !slices.Contains(DeclaredHostReads(j), action) {
+		return problem(403, "%s declares no host read %q", j.ID(), action)
+	}
+	if frozen, err := s.Sched.Frozen(ctx); err != nil {
+		return err
+	} else if frozen {
+		return problem(409, "the installation is frozen")
+	}
+	if held, err := s.Sched.Held(ctx, j); err != nil {
+		return err
+	} else if held {
+		return problem(409, "%s is held (its fleet STOPped or the routine paused)", j.ID())
+	}
+	if level, err := s.Sched.Autonomy(ctx, j); err != nil {
+		return err
+	} else if level == spec.AutonomyRecord {
+		return problem(409, "%s runs at record: it reads no host", j.ID())
+	}
+	return nil
+}
+
+// DeclaredHostReads are the read actions a routine declares: HOST_READS=a,b in its run command, the assignment the
+// sop-investigate block's flow writes (the same list the routine tells its model).
+func DeclaredHostReads(j *spec.Routine) []string {
+	for _, f := range strings.Fields(j.Run.Command) {
+		if v, ok := strings.CutPrefix(f, "HOST_READS="); ok {
+			var out []string
+			for _, n := range strings.Split(v, ",") {
+				if n = strings.TrimSpace(n); n != "" {
+					out = append(out, n)
+				}
+			}
+			return out
+		}
+	}
+	return nil
+}
+
 func (s *Server) hostRead(w http.ResponseWriter, r *http.Request, c Caller) {
 	var req HostReadRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
@@ -77,7 +136,10 @@ func (s *Server) HostRead(ctx context.Context, c Caller, caseID string, req Host
 	if s.Exec == nil || s.Exec.Link == nil || s.Exec.Key == nil {
 		return zero, problem(503, "host reads are not set up on this flotillad")
 	}
-	if c.Run != nil && c.Run.Shadow {
+	if c.Run == nil {
+		return zero, problem(403, "a host read comes from a run's own token")
+	}
+	if c.Run.Shadow {
 		return zero, problem(403, "a shadow run reads no host")
 	}
 	cs, err := s.Store.Case(ctx, caseID)
@@ -85,6 +147,12 @@ func (s *Server) HostRead(ctx context.Context, c Caller, caseID string, req Host
 		return zero, problem(404, "no such case")
 	}
 	if err != nil {
+		return zero, err
+	}
+	if !readActionRe.MatchString(req.Action) {
+		return zero, problem(400, "action: a dotted lowercase name")
+	}
+	if err := s.bindRead(ctx, c, cs, req.Action); err != nil {
 		return zero, err
 	}
 	host := policy.HostOf(cs.Target)
@@ -111,13 +179,6 @@ func (s *Server) HostRead(ctx context.Context, c Caller, caseID string, req Host
 			return zero, problem(400, "params: plain names and values only")
 		}
 	}
-	n, err := s.Store.CountHostReads(ctx, caseID)
-	if err != nil {
-		return zero, err
-	}
-	if n >= MaxReadsPerCase {
-		return zero, problem(429, "case %s has had its %d host reads", caseID, MaxReadsPerCase)
-	}
 	rnd := make([]byte, 6)
 	if _, err := rand.Read(rnd); err != nil {
 		return zero, err
@@ -134,14 +195,14 @@ func (s *Server) HostRead(ctx context.Context, c Caller, caseID string, req Host
 		return zero, err
 	}
 	// plan 0: a read has none
-	if err := s.Store.StartHostExecution(ctx, store.HostExecution{ID: id, CaseID: caseID, Host: host, Action: req.Action,
-		Approved: envelope.ApprovedRead, Envelope: raw}); err != nil {
+	err = s.Store.StartHostRead(ctx, store.HostExecution{ID: id, CaseID: caseID, Host: host, Action: req.Action, Envelope: raw}, MaxReadsPerCase)
+	if errors.Is(err, store.ErrTooManyReads) {
+		return zero, problem(429, "case %s has had its %d host reads", caseID, MaxReadsPerCase)
+	}
+	if err != nil {
 		return zero, err
 	}
-	actor := c.Name
-	if c.Run != nil {
-		actor = c.Run.Routine
-	}
+	actor := c.Run.Routine
 	out := HostReadResult{ExecutionID: id, Host: host}
 	r, err := s.Exec.Link.Execute(ctx, host, id, raw, readWait)
 	switch {
@@ -162,8 +223,10 @@ func (s *Server) HostRead(ctx context.Context, c Caller, caseID string, req Host
 	if out.Detail != "" {
 		detail += ": " + out.Detail
 	}
+	// the ledger is the record that a read happened: one that cannot be recorded is not reported as done
 	if err := s.Store.AddCaseEvent(ctx, caseID, "host.read", actor, detail); err != nil {
-		s.Log.Error("host read: recording on the case", "case", caseID, "err", err)
+		s.Log.Error("host read: recording on the case", "case", caseID, "execution", id, "err", err)
+		return zero, fmt.Errorf("the read ran (execution %s: %s) but could not be recorded on the case: %w", id, out.Status, err)
 	}
 	s.Log.Info("host read", "case", caseID, "host", host, "action", req.Action, "execution", id, "status", out.Status, "actor", actor)
 	return out, nil

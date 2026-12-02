@@ -5,7 +5,6 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,7 +166,7 @@ func TestReadOutputCapAndSHA(t *testing.T) {
 // An agent whose own user is root-equivalent runs no read, whatever the config and flotillad say.
 func TestReadsBlocked(t *testing.T) {
 	x, run := readSetup(t, "auto")
-	x.ReadsBlocked = "the agent's user is in [docker], which is root-equivalent"
+	x.ReadsGuard = func() string { return "the agent's user is in [docker], which is root-equivalent" }
 	r := x.Handle(context.Background(), sign(t, readExe("r1", "disk.usage", map[string]string{})))
 	if r.Status != Refused || !strings.Contains(r.Detail, "root-equivalent") || len(run.calls) != 0 {
 		t.Fatalf("%+v ran %v", r, run.calls)
@@ -176,21 +175,5 @@ func TestReadsBlocked(t *testing.T) {
 	w := exe("w1")
 	if r := x.Handle(context.Background(), sign(t, w)); r.Status != Done {
 		t.Fatalf("a write: %+v", r)
-	}
-}
-
-func TestRootEquivalentOf(t *testing.T) {
-	names := map[string]string{"1": "flotilla", "2": "docker", "3": "disk", "4": "users"}
-	look := func(id string) (string, error) { return names[id], nil }
-	got, err := rootEquivalentOf([]string{"1", "2", "3", "4"}, look)
-	if err != nil || strings.Join(got, ",") != "disk,docker" {
-		t.Fatalf("%v %v", got, err)
-	}
-	if got, err := rootEquivalentOf([]string{"1", "4"}, look); err != nil || len(got) != 0 {
-		t.Fatalf("%v %v", got, err)
-	}
-	// a group that cannot be named is an error, never "clear"
-	if _, err := rootEquivalentOf([]string{"9"}, func(string) (string, error) { return "", errors.New("no such group") }); err == nil {
-		t.Fatal("an unreadable group was clear")
 	}
 }

@@ -264,15 +264,22 @@ every write; this adds a class beside them.
 **The class.** Each action in a host's config has a `class`: `write` (the default, and every action
 today) or `read`. A read is an exact argv like any other, with these refusals **at config load**:
 
-- no `sudo`, and no other way to run as another user (`doas`, `su`, `pkexec`, `runuser`, `run0`),
-  named as a command or inside a quoted command line: a read never gets more reach than the agent's
-  own user has;
+- **an allowlist shape, not a denylist of names.** The command is an absolute path that is already
+  clean and is resolved through its symlinks; the resolved path's lowercased basename, and the
+  literal's, must not be a shell, an interpreter (`python*`, `perl*`, `ruby*`, `node*`, `php*`,
+  `lua*`), `env`, `xargs`, `find`, a launcher (`nsenter`, `systemd-run`, `machinectl`, `chroot`,
+  `setpriv`, `gosu`, `ssh`, `busybox`, `toybox`), an escalator (`sudo`, `sudo-rs`, `doas`, `su`,
+  `pkexec`, `runuser`, `run0`) or an engine. A path that does not resolve is refused. No element is
+  `-c`, `-exec`, `--exec`, `-execdir` or `-ok`, and every literal element is made of plain
+  characters. A read never gets more reach than the agent's own user has;
 - no container engine: no `docker`, `podman`, `nerdctl`, `ctr`, `crictl`, and no argument naming an
-  engine's socket (`docker.sock`, `containerd.sock`, `podman.sock`, `crio.sock`). An engine's socket,
-  and so membership of its group, is root on the host, so the agent never reads through one. Engine
-  facts come to a read as a file a root-owned timer writes, which the read prints;
+  engine's socket (`docker.sock`, `containerd.sock`, `podman.sock`, `crio.sock`), in any case. An
+  engine's socket, and so membership of its group, is root on the host, so the agent never reads
+  through one. Engine facts come to a read as a file a root-owned timer writes, which the read prints;
 - no parameter but an `enum` the config lists (no pattern, and no free text: nothing in a read's
-  argv comes from a caller that the host did not write);
+  argv comes from a caller that the host did not write). An enum value is plain, does not start
+  with `-`, and passes the same name checks as a literal, so a value cannot become a command or an
+  option;
 - a rate limit, a timeout of at most a minute and a capped output, as for a write.
 
 **`read_ceiling`.** The config's `read_ceiling` is `auto` or `off`, and `off` when absent: a new host
@@ -285,22 +292,43 @@ says so.
 the config calls a read runs only with `approved: read`, and an action it calls a write is refused
 under `approved: read`. So a compromised flotillad cannot pass a write off as a read, or run a read
 as an approved write. A read is refused at `read_ceiling: off`, and it counts against its action's
-hourly limit like a write. It is logged in the audit log (§8) as `started` and `result` with its
-output's hash, and its output is capped at 16 KiB, the hash covering all of it. It has no plan and
-no approval, and policy's autonomy ladder never sees it.
+hourly limit like a write and against the host's `reads_per_hour` (default 30) across all its reads.
+It is logged in the audit log (§8) as `started` and `result` with its output's hash. Its output is
+capped at 16 KiB: the agent keeps the last 16 KiB and a hash of the whole stream in bounded memory,
+and a descendant that keeps the pipe open past the command's exit is cut off after two seconds, so
+it cannot hang the executor. It has no plan and no approval, and policy's autonomy ladder never
+sees it.
 
-**Root-equivalent agent users.** At start, an agent whose `read_ceiling` is `auto` checks its own
-user's groups. If the user is in `docker`, `wheel`, `sudo`, `lxd` or `disk`, or the groups cannot
-be read, the agent logs a warning and refuses every read until it is restarted without that
-membership. Writes are not affected: they are approved plans whose commands the config fixes.
-This is the stricter of the two choices, because a read is the one thing that runs unapproved.
+**Why a read runs at ceiling record when `read_ceiling` is `auto`.** Reads are not on the write
+ladder (§5): the ladder rates a plan's risk and an actor's autonomy, and a read has neither. The
+only things that gate a read are the host's own `read_ceiling` and its allowlist, so a host whose
+write `ceiling` is `record` (no write runs without a person) still runs its listed reads once its
+`read_ceiling` is `auto`. That is deliberate: a read changes nothing, the host listed it, and the
+one thing a read can leak, its output, is why a host lists no read of an environment or a config
+file. The unapproved part is bounded by the allowlist shape above, not by autonomy.
+
+**Root-equivalent agent users.** An agent whose `read_ceiling` is `auto` refuses every read unless,
+at the moment of the read, its effective user id is not 0, its process user is the config's `user`,
+and none of its groups (`os.Getgroups()` and its effective group) is root-equivalent: on Linux
+`docker`, `wheel`, `sudo`, `lxd`, `incus-admin`, `libvirt`, `kvm`, `disk` or `root`, on macOS
+`admin` or `wheel`. A group that cannot be named, or an OS the list does not cover, refuses too.
+The check runs before each read, not once at start, and the agent also warns at start. Writes are
+not affected: they are approved plans whose commands the config fixes. This is the stricter of the
+two choices, because a read is the one thing that runs unapproved.
 
 **The path.** A routine reaches a read only through flotillad's worker listener
-(`POST /v1/cases/{id}/host-read`), with its run's own token, for **its case's own host** and only
-while the case is open. It is not an operator, agent or MCP route (`host_read` is among the tools
-the MCP server must never offer), a shadow run may not call it, a case has at most 20 reads, and
-the registry's write actions are refused on it. Each read is recorded as a `host.read` event on the
-case, with the routine as its actor, beside flotillad's record of the execution.
+(`POST /v1/cases/{id}/host-read`), with its run's own token (a worker-wide token is refused), for
+**its case's own host** and only while the case is open. The run must be of the routine that acts
+on the case's kind and stage (a run token names its routine and cannot hold a case, so that is the
+binding), the action must be one that routine declares (`HOST_READS`), and the read is refused while
+the installation is frozen, the routine's fleet is STOPped or it is paused, or its autonomy is
+`record`. It is not an operator, agent or MCP route (`host_read` is among the tools the MCP server
+must never offer), a shadow run may not call it, a case has at most 20 reads (counted and recorded
+in one transaction, so concurrent reads cannot pass the bound), and the registry's write actions are
+refused on it. Each read is recorded as a `host.read` event on the case, with the routine as its
+actor, beside flotillad's record of the execution; a read whose event cannot be written is reported
+as an error, not as done. A routine shows the model a read's output inside `<<<DATA ...>>>` markers,
+with `<<<` in the output escaped, as it does the case's own text.
 
 **What a compromised flotillad gains** is the listed reads of each host, at each host's hourly
 rate, for any case host it names, and the output of those reads. It gains no write, no read the

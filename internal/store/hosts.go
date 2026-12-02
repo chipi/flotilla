@@ -264,6 +264,31 @@ func (s *Store) CountHostReads(ctx context.Context, caseID string) (int, error) 
 	return n, err
 }
 
+// ErrTooManyReads is a case's reads over its limit.
+var ErrTooManyReads = errors.New("this case has had its host reads")
+
+// StartHostRead records a read as sent, unless the case has already had max: the insert and the count are one
+// transaction (insert first, then count, undone when over), so concurrent reads cannot pass the limit.
+func (s *Store) StartHostRead(ctx context.Context, x HostExecution, max int) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO host_executions (id, case_id, plan_id, host, action, approved, envelope, status, sent_at)
+		VALUES (?, ?, 0, ?, ?, 'read', ?, ?, ?)`, x.ID, x.CaseID, x.Host, x.Action, x.Envelope, ExecSent, s.now().Format(ts)); err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM host_executions WHERE case_id = ? AND approved = 'read'`, x.CaseID).Scan(&n); err != nil {
+		return err
+	}
+	if n > max {
+		return ErrTooManyReads
+	}
+	return tx.Commit()
+}
+
 // EndHostExecution records what came back (or that nothing could be sent).
 func (s *Store) EndHostExecution(ctx context.Context, id, status string, exitCode int, outputSHA, detail, chainHead string) error {
 	var ended any

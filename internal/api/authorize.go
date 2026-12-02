@@ -69,7 +69,7 @@ var may = map[Action]map[string]bool{
 	ActCaseRead:    {RoleWorker: true, RoleRun: true},
 	ActVersion:     {RoleOperator: true, RoleAdmin: true},
 	ActEval:        {RoleOperator: true, RoleAdmin: true},
-	ActHostRead:    {RoleWorker: true, RoleRun: true},
+	ActHostRead:    {RoleRun: true}, // a run's own token only: a worker-wide token names no routine to bind a read to
 	ActInput:       {RoleOperator: true, RoleAdmin: true},
 }
 

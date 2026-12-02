@@ -78,9 +78,10 @@ type Executor struct {
 	Check Checker
 	Audit *hostaudit.Log
 	Now   func() time.Time
-	// ReadsBlocked, when set, is why this host runs no reads whatever its config says (the agent's own user is in
-	// a root-equivalent group, so a read would run with more than the config grants).
-	ReadsBlocked string
+	// ReadsGuard, when it returns a reason, is why this host runs no reads whatever its config says (the agent's
+	// process is root, another user, or in a root-equivalent group, so a read would run with more than the config
+	// grants). It is asked before every read.
+	ReadsGuard func() string
 
 	db *sql.DB
 	mu sync.Mutex // one execution decided at a time
@@ -174,10 +175,10 @@ func (x *Executor) decide(ctx context.Context, raw []byte) (Result, envelope.Exe
 		return refused(e.ID, e.Action+" is a read here and runs only as a read"), e
 	case !a.IsRead() && e.Approved == envelope.ApprovedRead:
 		return refused(e.ID, e.Action+" is not a read here"), e
-	case a.IsRead() && x.ReadsBlocked != "":
-		return refused(e.ID, "this host runs no reads: "+x.ReadsBlocked), e
 	case a.IsRead() && x.Cfg.ReadCeiling != "auto":
 		return refused(e.ID, "this host runs no reads (its read_ceiling is "+x.Cfg.ReadCeiling+")"), e
+	case a.IsRead() && x.ReadsGuard != nil && x.ReadsGuard() != "":
+		return refused(e.ID, "this host runs no reads: "+x.ReadsGuard()), e
 	case a.IsRead():
 		// within the ceiling; the rate limit below applies like a write's
 	case x.Cfg.Ceiling == "record":
@@ -193,6 +194,11 @@ func (x *Executor) decide(ctx context.Context, raw []byte) (Result, envelope.Exe
 	}
 	if n >= a.PerHour {
 		return refused(e.ID, fmt.Sprintf("%s ran %d times in the last hour here, its limit", e.Action, n)), e
+	}
+	if a.IsRead() {
+		if r, ok := x.readsOverCap(ctx, now); ok {
+			return refused(e.ID, r), e
+		}
 	}
 	// nothing runs that the audit log does not show starting
 	if _, err := x.Audit.Append(hostaudit.Entry{Time: now, Event: hostaudit.Started, ExecutionID: e.ID, CaseID: e.CaseID,
@@ -212,6 +218,37 @@ func (x *Executor) decide(ctx context.Context, raw []byte) (Result, envelope.Exe
 	return r, e
 }
 
+// readsOverCap reports, with why, that the host's reads together have used the hour's cap (its reads_per_hour).
+func (x *Executor) readsOverCap(ctx context.Context, now time.Time) (string, bool) {
+	var names []any
+	marks := ""
+	for n, a := range x.Cfg.Actions {
+		if a.IsRead() {
+			names = append(names, n)
+			marks += ",?"
+		}
+	}
+	if len(names) == 0 {
+		return "", false
+	}
+	var n int
+	args := append(names, now.Add(-time.Hour).Format(timeFormat), PreconditionFalse)
+	if err := x.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM executions WHERE action IN (`+marks[1:]+`) AND started_at >= ? AND status <> ?`,
+		args...).Scan(&n); err != nil {
+		return "the store: " + err.Error(), true
+	}
+	if n >= x.Cfg.ReadsPerHour {
+		return fmt.Sprintf("%d reads in the last hour here, the host's limit", n), true
+	}
+	return "", false
+}
+
+// CappedRunner is a Runner that keeps only the tail of a command's output, and the hash of all of it, so a command
+// that prints without end cannot fill the agent's memory. Executor prefers it.
+type CappedRunner interface {
+	RunCapped(ctx context.Context, argv []string, timeout time.Duration) (exit int, tail []byte, sha string, timedOut bool, err error)
+}
+
 func (x *Executor) execute(ctx context.Context, e envelope.Execution, a hostcfg.Action, argv []string) Result {
 	r := Result{ExecutionID: e.ID}
 	for _, p := range a.Pre {
@@ -225,9 +262,20 @@ func (x *Executor) execute(ctx context.Context, e envelope.Execution, a hostcfg.
 			return r
 		}
 	}
-	exit, out, timedOut, err := x.Run.Run(ctx, argv, time.Duration(a.Timeout))
-	sum := sha256.Sum256(out)
-	r.ExitCode, r.OutputSHA = exit, hex.EncodeToString(sum[:])
+	var (
+		exit     int
+		out      []byte
+		timedOut bool
+		err      error
+	)
+	if cr, ok := x.Run.(CappedRunner); ok {
+		exit, out, r.OutputSHA, timedOut, err = cr.RunCapped(ctx, argv, time.Duration(a.Timeout))
+		r.ExitCode = exit
+	} else {
+		exit, out, timedOut, err = x.Run.Run(ctx, argv, time.Duration(a.Timeout))
+		sum := sha256.Sum256(out)
+		r.ExitCode, r.OutputSHA = exit, hex.EncodeToString(sum[:])
+	}
 	if len(out) > OutputMax {
 		out = out[len(out)-OutputMax:]
 	}

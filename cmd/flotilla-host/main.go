@@ -261,8 +261,9 @@ func run(o opts, log *slog.Logger) error {
 	x := hostexec.New(db, audit, cfg, hostexec.ExecRunner{}, hostexec.LocalChecker{Run: hostexec.ExecRunner{}})
 	if cfg.ReadCeiling == "auto" {
 		// a read is the only thing that runs unapproved, so it never runs with a root-equivalent user's reach
-		if why := hostexec.ReadsBlockedReason(); why != "" {
-			x.ReadsBlocked = why
+		// asked again before every read, so a group added after start counts at the next one
+		x.ReadsGuard = func() string { return hostexec.ReadsBlockedReason(cfg.User) }
+		if why := x.ReadsGuard(); why != "" {
 			log.Warn("reads refused: "+why, "read_ceiling", cfg.ReadCeiling)
 		}
 	}

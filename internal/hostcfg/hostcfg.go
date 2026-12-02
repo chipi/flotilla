@@ -92,6 +92,9 @@ type Pre struct {
 	Args map[string]string `json:"args,omitempty"`
 }
 
+// DefaultReadsPerHour is the host-wide cap on reads when the config sets none.
+const DefaultReadsPerHour = 30
+
 // Classes of an action (ADR-0006 amendment, RFC-0018 §4): a write is a plan; a read runs with no plan and no
 // approval when the host's read ceiling is auto, so it may change nothing.
 const (
@@ -110,12 +113,14 @@ type Action struct {
 
 // Config is the whole file.
 type Config struct {
-	Host        string            `json:"host"`
-	User        string            `json:"user"`                   // the agent's own user (_flotilla on macOS)
-	Ceiling     string            `json:"ceiling"`                // the highest autonomy this host accepts
-	ReadCeiling string            `json:"read_ceiling,omitempty"` // auto: this host runs its reads; off (also when absent): it runs none
-	SigningKeys map[string]string `json:"signing_keys"`           // key id -> base64 Ed25519 public key (two during a rotation)
-	Actions     map[string]Action `json:"actions"`
+	Host        string `json:"host"`
+	User        string `json:"user"`                   // the agent's own user (_flotilla on macOS)
+	Ceiling     string `json:"ceiling"`                // the highest autonomy this host accepts
+	ReadCeiling string `json:"read_ceiling,omitempty"` // auto: this host runs its reads; off (also when absent): it runs none
+	// ReadsPerHour caps every read of the host together, whatever each action's own limit (default DefaultReadsPerHour).
+	ReadsPerHour int               `json:"reads_per_hour,omitempty"`
+	SigningKeys  map[string]string `json:"signing_keys"` // key id -> base64 Ed25519 public key (two during a rotation)
+	Actions      map[string]Action `json:"actions"`
 	// The Slack connector (ADR-0006 §1, decided 4): only on the host flotillad names connector_host.
 	Slack *SlackConnector `json:"slack,omitempty"`
 
@@ -182,6 +187,11 @@ func (c *Config) validate() error {
 	default:
 		bad("ceiling must be record, propose or auto")
 	}
+	if c.ReadsPerHour == 0 {
+		c.ReadsPerHour = DefaultReadsPerHour
+	} else if c.ReadsPerHour < 0 {
+		bad("reads_per_hour must be at least 1")
+	}
 	switch c.ReadCeiling {
 	case "":
 		c.ReadCeiling = "off"
@@ -230,28 +240,65 @@ func (a Action) Privileged() bool { return len(a.Argv) > 0 && a.Argv[0] == Sudo 
 // IsRead reports whether the action is a read (a loaded config has every class set).
 func (a Action) IsRead() bool { return a.Class == ClassRead }
 
-// A read may not run as another user, nor reach a container engine: an engine's socket (or its group) is
-// root on the host. No argv element names one of these, as a command or inside a quoted command line.
+// A read is an allowlist shape, not a denylist: a command that is not a shell, an interpreter or a launcher
+// of other commands, literal arguments of safe characters only, and enum values that are not options. It may
+// not run as another user, nor reach a container engine: an engine's socket (or its group) is root on the
+// host. All matching is on lower case.
 var (
-	escalators = map[string]bool{"sudo": true, "sudoedit": true, "doas": true, "su": true, "pkexec": true, "runuser": true, "run0": true}
-	engines    = map[string]bool{"docker": true, "dockerd": true, "docker-compose": true, "podman": true, "nerdctl": true, "ctr": true, "crictl": true, "containerd": true}
-	sockets    = []string{"docker.sock", "containerd.sock", "podman.sock", "crio.sock"}
-	wordRe     = regexp.MustCompile(`[A-Za-z0-9_./-]+`)
+	escalators = set("sudo", "sudo-rs", "sudoedit", "doas", "su", "pkexec", "runuser", "run0")
+	engines    = set("docker", "dockerd", "docker-compose", "podman", "nerdctl", "ctr", "crictl", "containerd")
+	// commands that run another command or open a shell, so the argv the config shows is not what runs
+	launchers = set("sh", "bash", "dash", "zsh", "ksh", "csh", "tcsh", "fish", "ash", "mksh", "env", "xargs", "find", "nsenter",
+		"systemd-run", "machinectl", "chroot", "setpriv", "gosu", "ssh", "busybox", "toybox", "awk", "gawk", "mawk", "nawk", "tclsh", "osascript", "pwsh")
+	// interpreters, by name prefix (python3.12, perl5.38)
+	interpreters = []string{"python", "perl", "ruby", "node", "php", "lua"}
+	sockets      = []string{"docker.sock", "containerd.sock", "podman.sock", "crio.sock"}
+	badFlags     = set("-c", "-exec", "--exec", "-execdir", "-ok")
+	wordRe       = regexp.MustCompile(`[A-Za-z0-9_./-]+`)
 )
 
-// forbiddenInRead names why an argv element may not appear in a read, or "".
+func set(names ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
+}
+
+// forbiddenInRead names why an argv element or enum value may not appear in a read, or "": an engine's socket,
+// or a word that names an escalator or an engine, as a command or inside a longer string.
 func forbiddenInRead(el string) string {
+	l := strings.ToLower(el)
 	for _, s := range sockets {
-		if strings.Contains(el, s) {
+		if strings.Contains(l, s) {
 			return "a container engine's socket"
 		}
 	}
-	for _, w := range wordRe.FindAllString(el, -1) {
+	for _, w := range wordRe.FindAllString(l, -1) {
 		switch b := filepath.Base(w); {
 		case escalators[b]:
 			return "privilege escalation (" + b + ")"
 		case engines[b]:
 			return "a container engine (" + b + ")"
+		}
+	}
+	return ""
+}
+
+// forbiddenCommand names why a command (its resolved base name) may not be a read's, or "".
+func forbiddenCommand(base string) string {
+	b := strings.ToLower(base)
+	switch {
+	case escalators[b]:
+		return "privilege escalation (" + b + ")"
+	case engines[b]:
+		return "a container engine (" + b + ")"
+	case launchers[b]:
+		return b + " runs other commands"
+	}
+	for _, p := range interpreters {
+		if strings.HasPrefix(b, p) {
+			return "an interpreter (" + b + ")"
 		}
 	}
 	return ""
@@ -266,7 +313,31 @@ func validRead(a Action) error {
 	if a.Privileged() {
 		bad("a read runs no %s", Sudo)
 	}
+	if len(a.Argv) > 0 {
+		cmd := a.Argv[0]
+		if !strings.HasPrefix(cmd, "/") || filepath.Clean(cmd) != cmd {
+			bad("argv[0] %q: a clean absolute path", cmd)
+		} else if real, err := filepath.EvalSymlinks(cmd); err != nil {
+			bad("argv[0] %q: cannot be resolved on this host: %v", cmd, err)
+		} else {
+			// the name it is called and the name it is: a link to sudo is sudo
+			for _, n := range []string{filepath.Base(cmd), filepath.Base(real)} {
+				if why := forbiddenCommand(n); why != "" {
+					bad("argv[0] %q: a read runs no command that is %s", cmd, why)
+				}
+			}
+		}
+	}
 	for i, el := range a.Argv {
+		if placeRe.MatchString(el) {
+			continue // a parameter: its values are checked below
+		}
+		if !safeRe.MatchString(el) {
+			bad("argv[%d] %q: a read's literal holds only letters, digits and . _ / @ %% + -", i, el)
+		}
+		if badFlags[strings.ToLower(el)] {
+			bad("argv[%d] %q: a read runs no option that executes another command", i, el)
+		}
 		if why := forbiddenInRead(el); why != "" {
 			bad("argv[%d] %q: a read runs no %s", i, el, why)
 		}
@@ -274,6 +345,20 @@ func validRead(a Action) error {
 	for pname, p := range a.Params {
 		if p.Kind != "enum" {
 			bad("parameter %s: a read takes no parameter but an enum the config lists", pname)
+			continue
+		}
+		for _, v := range p.Values {
+			switch {
+			case strings.HasPrefix(v, "-"):
+				bad("parameter %s value %q: a read's value is never an option", pname, v)
+			case !safeRe.MatchString(v):
+				bad("parameter %s value %q: letters, digits and . _ / @ %% + - only", pname, v)
+			case badFlags[strings.ToLower(v)]:
+				bad("parameter %s value %q: no option that executes another command", pname, v)
+			}
+			if why := forbiddenInRead(v); why != "" {
+				bad("parameter %s value %q: a read runs no %s", pname, v, why)
+			}
 		}
 	}
 	if time.Duration(a.Timeout) > MaxReadTimeout {
