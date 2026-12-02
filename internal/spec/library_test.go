@@ -20,8 +20,9 @@ func TestTheLibraryIsTheSevenBlocks(t *testing.T) {
 	// the eight v1 blocks, the four that disk step 1 versions (RFC-0016 §12: metric-monitor, sop-act, sop-investigate, metric-verify @2),
 	// and the service watch's four: service-monitor@1, service-verify@1, sop-act@3, sop-investigate@3
 	// and the health contract's four: health-probe@1, health-verify@1, sop-act@4, sop-investigate@4
-	if len(lib) != len(libraryNames)+4+4+4 {
-		t.Fatalf("%d block versions, want %d", len(lib), len(libraryNames)+4+4+4)
+	// and the hosts RFC's observe layer: metric-monitor@3
+	if len(lib) != len(libraryNames)+4+4+4+1 {
+		t.Fatalf("%d block versions, want %d", len(lib), len(libraryNames)+4+4+4+1)
 	}
 	for _, n := range libraryNames {
 		b := lib[BlockRef{n, 1}]

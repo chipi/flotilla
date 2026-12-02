@@ -71,6 +71,16 @@ def ratio_expr(avail, size, exclude=None, instance=None, mountpoint=None):
     return f"{_selector(avail, exclude, instance, mountpoint)} / ({_selector(size, exclude, instance, mountpoint)} > 0)"
 
 
+def grouped_expr(metric, group_by, agg, exclude=None):
+    """The newest reading of a metric per group of labels, `agg` (min or max) across the series of a group: one series per group, for a
+    range query. A size of zero is dropped by the reader, not here."""
+    if agg not in ("min", "max"):
+        raise common.ConfigError(f"{agg!r} is not an aggregation")
+    if not group_by or not all(LABEL_RE.match(g) for g in group_by):
+        raise common.ConfigError("group_by is label names")
+    return f"{agg} by ({', '.join(group_by)}) ({_selector(metric, exclude, None, None)})"
+
+
 def encode_target(labels):
     """The case target of a group: host:<instance><mountpoint> (the mountpoint's own leading /), or None when the labels cannot make
     one (a space, a character outside letters, digits and . _ / -, or too long). The host is what is before the first /."""

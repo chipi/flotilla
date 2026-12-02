@@ -1,0 +1,42 @@
+block: metric-monitor
+version: 3
+role: monitor
+description: >-
+  Reads a filesystem's free bytes and size (two metrics, both read) per group of labels, fits the free bytes linearly over a
+  window, and reports one detection for each group whose projected time to full is under the horizon, or whose free ratio is
+  below the floor whatever the trend. A group with no data now, or too few points to fit, is unknown: it never opens a case
+  and never counts as clear, and a group that was reported stays reported until the hold has passed. A group stays reported
+  until clear_after readings in a row are clear. The detection carries free bytes, size, free ratio, the rate in bytes a day
+  (signed), the time to full in hours (null when not shrinking) and which trigger fired (rate or floor). flotillad opens a case
+  per group and clears it when a run no longer reports it. Code only: no model, nothing outward.
+consumes: {every: true}
+emits: [detection]
+hands_to: []
+params:
+  metric: {kind: metric_name, env: MONITOR_METRIC}
+  size_metric: {kind: metric_name, env: MONITOR_SIZE_METRIC}
+  # one detection per group; instance first (the case's host), then the labels that tell its parts apart, such as mountpoint
+  group_by: {kind: label_list, env: MONITOR_GROUP_BY}
+  # a series that matches any pair is left out: {label: regex}. One quoted JSON value, checked again by the script
+  exclude: {kind: label_match, env: MONITOR_EXCLUDE, optional: true}
+  # hysteresis: this many readings in a row must be clear before a case clears; unknown readings break the run (default 1)
+  clear_after: {kind: count, env: MONITOR_CLEAR_AFTER, optional: true}
+  # the step's `every`, which the readings are taken at (default 10m). The window must hold at least 12 readings
+  step: {kind: string, env: MONITOR_STEP, optional: true}
+  # how far back the linear fit looks (default 24h; 1h to 7d, in m, h or d)
+  window: {kind: string, env: MONITOR_WINDOW, optional: true}
+  # a case opens when the projected time to full is under this (default 72h; 1h to 30d)
+  horizon: {kind: string, env: MONITOR_HORIZON, optional: true}
+  # a case also opens when the free ratio is below this, whatever the trend (default 0.10)
+  floor: {kind: string, env: MONITOR_FLOOR, optional: true}
+  # how long a group that went dark stays reported after its last trigger (default 7d; the window to 30d). The monitor keeps no
+  # state, so this is how much history the replay reads
+  hold: {kind: string, env: MONITOR_HOLD, optional: true}
+# the worker's own: VictoriaMetrics, and where the report goes
+env: [VM_URL]
+model: none
+# never plans (only a case trigger reaches policy): its routine.yaml has no cap line unless the step writes one
+max_autonomy: record
+timeout: 1m
+command: python3 /opt/flotilla/ops/metric_monitor_v3.py --kind {{case_kind}}
+code: [ops/metric_monitor_v3.py, ops/metric_monitor.py, ops/disk_trend.py, ops/free_ratio.py, ops/common.py]
