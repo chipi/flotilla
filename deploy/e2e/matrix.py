@@ -208,11 +208,13 @@ def scheduled(r):
 
 
 EXAMPLE_KIND_SKIP = ("e2e_", "failed_backup", "code_bug", "dependency_update", "signal", "process_change")
-# The platform allows limits.platform_per_hour executions an hour (default 10; the e2e's flotillad.yaml sets 12, E2E_PLATFORM_CAP in run.sh) and the
-# one stack's sections spend them: the host agent 3, the SOPs 2, this drive 4, the meeting's two plumbing sends, then section `ask`'s first answer
-# = 12. Measured with case.executing: with the email plan below approved the drive spends 5 and the suite exceeds the cap. crm/fix plans the contact's second
+# The platform allows limits.platform_per_hour executions an hour (default 10; the e2e's flotillad.yaml sets 13, E2E_PLATFORM_CAP in run.sh) and the
+# one stack's sections spend them: the host agent 3, the SOPs 2, this drive 5, the meeting's two plumbing sends, then section `ask`'s first answer
+# = 13. Measured with case.executing: with the email plan below approved the drive spends 6 and the suite exceeds the cap. crm/fix plans the contact's second
 # case about ten seconds after the first round's plans, so approving it raced the loop's own exit (one CI run approved it, the next run on the same
-# code did not). Its plan stays waiting, so the drive always executes 4.
+# code did not). Its plan stays waiting. The clone's country plan raced its merge the same way (CI on f22ba49: planned before the merge ran, approved,
+# apply-update executed; on af8ae1d the merge ran first and the country case closed with no plan), so each round waits for the live side to settle
+# before it approves: every plan but the email's is approved, every run.
 UNAPPROVED_TARGET_SUFFIX = ("/email",)
 
 
@@ -241,15 +243,15 @@ def drive(routines):
         if scheduled(r):
             run_by_hand(r)
     for _ in range(8):
+        print("drive: settled %s" % settle(limit=180, quiet=15))
         rc, out = cli("case", "list", "--all")
         todo = [l.split()[0] for l in out.split("\n")[1:] if "awaiting_approval" in l and len(l.split()) > 2
                 and not l.split()[1].startswith(EXAMPLE_KIND_SKIP) and not l.split()[2].endswith(UNAPPROVED_TARGET_SUFFIX)]
         if not todo:
             break
         for c in todo:
+            print("drive: approve %s" % next((" ".join(l.split()[:3]) for l in out.split("\n") if l.startswith(c + " ")), c))
             cli("case", "approve", c)
-        time.sleep(10)
-    time.sleep(10)
 
 
 def triage_state():

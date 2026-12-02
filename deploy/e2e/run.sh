@@ -205,7 +205,7 @@ callers:
   - {name: e2e-agent, role: agent, token_sha256: $(hash "$AGENT")}
   - {name: deploy, role: agent, token_sha256: $(hash "$DEPLOYTOK")}
 EOF
-E2E_PLATFORM_CAP=12   # limits.platform_per_hour in the e2e's flotillad.yaml; the suite's executions an hour: 9 before the SOPs section, +2 there, +1 for ask's first answer
+E2E_PLATFORM_CAP=13   # limits.platform_per_hour in the e2e's flotillad.yaml; the suite's executions an hour: 10 before the SOPs section, +2 there, +1 for ask's first answer
 cat > "$WORK/config/flotillad.yaml" <<EOF
 listen: 127.0.0.1:8484
 worker_listen: 0.0.0.0:8485
@@ -256,7 +256,7 @@ models:
     reads-answer: {endpoint: gateway, model: fleet-reads-answer}   # RFC-0014 §4.8: e2e/reads' station; the key is E2E_LLM_KEY on the reads worker and on the shadow worker
     knowledge-answer: {endpoint: gateway, model: fleet-knowledge-answer}   # RFC-0014 case 1: knowledge/answer's station
 directory: {source: file, path: /run/flotilla/people.yaml}
-limits: {platform_per_hour: $E2E_PLATFORM_CAP}   # the suite spends 11 of the hour's executions before section ask (see there); production keeps the default 10
+limits: {platform_per_hour: $E2E_PLATFORM_CAP}   # the suite spends 12 of the hour's executions before section ask (see there); production keeps the default 10
 hosts: {listen: "0.0.0.0:8487",ca_dir: /run/flotilla, server_names: [flotillad], heartbeat: 2s, signing_key_file: /run/flotilla/signing.key, signing_key_id: e2e1}
 # Slack approvals through the host e2e-host (section hostagent): its agent is no connector, so it logs each plan flotillad asks it to post and posts none.
 # That log and the store's slack_asks are the e2e's recording of what Slack would have been sent (the matrix compares them around the shadow runs).
@@ -2373,10 +2373,10 @@ if ! grep >/dev/null '^shadows:' "$WORK/config/flotillad.yaml"; then
   for _ in $(seq 1 30); do hcli health >/dev/null 2>&1 && break; sleep 2; done
 fi
 hcli action autonomy plumbing.reply propose --reason "e2e: the answers wait for an approval" >/dev/null 2>&1 || bad "plumbing.reply autonomy: $(hcli action autonomy plumbing.reply propose --reason e2e 2>&1)"
-# The platform's cap is limits.platform_per_hour (12 here: E2E_PLATFORM_CAP, production keeps its default 10) executions an hour and every section
+# The platform's cap is limits.platform_per_hour (13 here: E2E_PLATFORM_CAP, production keeps its default 10) executions an hour and every section
 # shares the hour: the questions' plans are proposed only below the cap, and the first answer's approval is the last execution to fit. Measured with
-# case.executing: host agent 3, SOPs 2, matrix drive 4, meeting plumbing 2 = 11 before the questions, then ask's first answer = 12. A section that
-# spends more makes these plans defer (policy: "12 of 12 executions platform-wide"); the next one to need an execution raises the cap and this count.
+# case.executing: host agent 3, SOPs 2, matrix drive 5, meeting plumbing 2 = 12 before the questions, then ask's first answer = 13. A section that
+# spends more makes these plans defer (policy: "13 of 13 executions platform-wide"); the next one to need an execution raises the cap and this count.
 $D run --rm --network none --user 65532:65532 -e STORE_DIR=/v -v flotilla-e2e-state:/v -v "$ROOT/deploy/server/store_snapshot.py:/s.py:ro" \
   "local/flotilla-worker-triage:$TAG" python3 /s.py backup > "$WORK/store-budget.db" 2> "$WORK/store-budget.err"
 EXN="$(python3 "$ROOT/deploy/e2e/exec_budget.py" "$WORK/store-budget.db" 2>&1)"
