@@ -55,7 +55,7 @@ func plansOf(t *testing.T, s *Server, id string) int {
 func TestHostReadNoPlanLedgerWithActor(t *testing.T) {
 	link := okRead()
 	ts, srv, tok, pub := readServer(t, link)
-	id := plannedCase(t, srv, "r1", "")
+	id := readCase(t, srv, "r1")
 	code, out := call(t, ts, "POST", "/v1/cases/"+id+"/host-read", tok, `{"host":"backup-01","action":"disk.usage"}`)
 	if code != 200 || out["status"] != "done" || out["output"] != "Filesystem Size" {
 		t.Fatalf("%d %v", code, out)
@@ -96,7 +96,7 @@ func TestHostReadNoPlanLedgerWithActor(t *testing.T) {
 func TestHostReadRefusals(t *testing.T) {
 	link := okRead()
 	ts, srv, tok, _ := readServer(t, link)
-	id := plannedCase(t, srv, "r2", "")
+	id := readCase(t, srv, "r2")
 	path := "/v1/cases/" + id + "/host-read"
 	for what, tc := range map[string]struct {
 		body string
@@ -130,7 +130,7 @@ func TestHostReadRefusals(t *testing.T) {
 func TestHostReadWhoMay(t *testing.T) {
 	link := okRead()
 	ts, srv, tok, _ := readServer(t, link)
-	id := plannedCase(t, srv, "r3", "")
+	id := readCase(t, srv, "r3")
 	path := "/v1/cases/" + id + "/host-read"
 	body := `{"action":"disk.usage"}`
 	for who, tk := range map[string]string{"operator": opTok, "agent": agentTok, "none": "", "the worker's own token": workerTok} {
@@ -150,13 +150,47 @@ func TestHostReadWhoMay(t *testing.T) {
 	}
 }
 
+// readCase is a planned failed_backup case of the routine's own fleet (triage), opened by that fleet's detector.
+func readCase(t *testing.T, s *Server, key string) string {
+	t.Helper()
+	ctx := context.Background()
+	k := store.Key{Kind: "target", Value: "failed_backup/host:backup-01" + key}
+	id, _, err := s.Store.OpenCase(ctx, store.NewCase{Kind: "failed_backup", Target: "host:backup-01", Keys: []store.Key{k}, Canonical: k}, "triage/detector", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.MoveCase(ctx, id, cases.HandedOver, cases.ByDetector, "", "triage/detector", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.MoveCase(ctx, id, cases.Planned, cases.ByAct, "", "triage/cycle", "run "); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// M1 residual: the run's routine is of the case's own fleet: a case another fleet opened is not its to read for.
+func TestHostReadIsBoundToTheCasesFleet(t *testing.T) {
+	link := okRead()
+	ts, srv, tok, _ := readServer(t, link)
+	id := plannedCase(t, srv, "r9", "") // opened by ops/backup-monitor
+	if c, err := srv.Store.Case(context.Background(), id); err != nil || c.Fleet != "ops" {
+		t.Fatalf("the case's fleet %q: %v", c.Fleet, err)
+	}
+	if code, out := call(t, ts, "POST", "/v1/cases/"+id+"/host-read", tok, `{"action":"disk.usage"}`); code != 403 {
+		t.Errorf("a case of another fleet: %d %v", code, out)
+	}
+	if link.count() != 0 {
+		t.Fatalf("%d sent", link.count())
+	}
+}
+
 // M1: a run reads only for a case its routine acts on, only what its routine declares, and only while its routine
 // may run.
 func TestHostReadIsBoundToTheCasesRoutine(t *testing.T) {
 	ctx := context.Background()
 	link := okRead()
 	ts, srv, tok, _ := readServer(t, link)
-	id := plannedCase(t, srv, "r6", "")
+	id := readCase(t, srv, "r6")
 	path := "/v1/cases/" + id + "/host-read"
 	body := `{"action":"disk.usage"}`
 	otherRun := issue(t, srv.RunTokens, runtoken.Run{ID: "run-2", Routine: "triage/other", Worker: "triage"})
@@ -207,7 +241,7 @@ func TestHostReadIsBoundToTheCasesRoutine(t *testing.T) {
 func TestHostReadPerCaseLimit(t *testing.T) {
 	link := okRead()
 	ts, srv, tok, _ := readServer(t, link)
-	id := plannedCase(t, srv, "r4", "")
+	id := readCase(t, srv, "r4")
 	path := "/v1/cases/" + id + "/host-read"
 	for i := 0; i < MaxReadsPerCase; i++ {
 		if code, out := call(t, ts, "POST", path, tok, `{"action":"disk.usage"}`); code != 200 {
@@ -223,7 +257,7 @@ func TestHostReadPerCaseLimit(t *testing.T) {
 func TestHostReadLimitHoldsUnderConcurrency(t *testing.T) {
 	link := okRead()
 	_, srv, _, _ := readServer(t, link)
-	id := plannedCase(t, srv, "r7", "")
+	id := readCase(t, srv, "r7")
 	c := Caller{Name: "worker:triage", Role: RoleRun, Run: &runtoken.Run{ID: "run-1", Routine: "triage/cycle", Version: 1, Worker: "triage"}}
 	var ok, over atomic.Int32
 	var wg sync.WaitGroup
@@ -254,7 +288,7 @@ func TestHostReadLimitHoldsUnderConcurrency(t *testing.T) {
 func TestHostReadHostRefusalIsReported(t *testing.T) {
 	link := &fakeLink{result: hostexec.Result{Status: hostexec.Refused, Detail: "this host runs no reads (its read_ceiling is off)"}}
 	ts, srv, tok, _ := readServer(t, link)
-	id := plannedCase(t, srv, "r5", "")
+	id := readCase(t, srv, "r5")
 	code, out := call(t, ts, "POST", "/v1/cases/"+id+"/host-read", tok, `{"action":"disk.usage"}`)
 	if code != 200 || out["status"] != "refused" || !strings.Contains(out["detail"].(string), "read_ceiling") {
 		t.Fatalf("%d %v", code, out)
@@ -282,7 +316,7 @@ func TestHostReadFailsWhenTheLedgerCannotBeWritten(t *testing.T) {
 	link := &closeLink{fakeLink: fakeLink{result: hostexec.Result{Status: hostexec.Done, Output: "x", OutputSHA: strings.Repeat("a", 64)}}}
 	_, srv, _, _ := readServer(t, link)
 	link.st = srv.Store
-	id := plannedCase(t, srv, "r8", "")
+	id := readCase(t, srv, "r8")
 	c := Caller{Name: "worker:triage", Role: RoleRun, Run: &runtoken.Run{ID: "run-1", Routine: "triage/cycle", Version: 1, Worker: "triage"}}
 	if res, err := srv.HostRead(context.Background(), c, id, HostReadRequest{Action: "disk.usage"}); err == nil {
 		t.Fatalf("answered %+v although the ledger could not be written", res)

@@ -264,14 +264,27 @@ every write; this adds a class beside them.
 **The class.** Each action in a host's config has a `class`: `write` (the default, and every action
 today) or `read`. A read is an exact argv like any other, with these refusals **at config load**:
 
-- **an allowlist shape, not a denylist of names.** The command is an absolute path that is already
-  clean and is resolved through its symlinks; the resolved path's lowercased basename, and the
-  literal's, must not be a shell, an interpreter (`python*`, `perl*`, `ruby*`, `node*`, `php*`,
-  `lua*`), `env`, `xargs`, `find`, a launcher (`nsenter`, `systemd-run`, `machinectl`, `chroot`,
-  `setpriv`, `gosu`, `ssh`, `busybox`, `toybox`), an escalator (`sudo`, `sudo-rs`, `doas`, `su`,
-  `pkexec`, `runuser`, `run0`) or an engine. A path that does not resolve is refused. No element is
-  `-c`, `-exec`, `--exec`, `-execdir` or `-ok`, and every literal element is made of plain
-  characters. A read never gets more reach than the agent's own user has;
+- **an explicit allowlist of read tools, in code, not a denylist of names.** The command is an
+  absolute path that is already clean and is resolved through its symlinks, and the resolved,
+  lowercased basename must be one of the tools below, called as the table says. Everything else is
+  refused for a read, including `timeout`, `nice`, `nohup`, `stdbuf`, `flock`, `sort`, `sed` and
+  `tee`, which run another command or write a file. The base name of every argument and every enum
+  value is also checked: none is a shell, an interpreter (`python*`, `perl*`, `ruby*`, `node*`,
+  `php*`, `lua*`), `env`, `xargs`, `find`, a launcher (`nsenter`, `systemd-run`, `machinectl`,
+  `chroot`, `setpriv`, `gosu`, `ssh`, `busybox`, `toybox`), an escalator (`sudo`, `sudo-rs`, `doas`,
+  `su`, `pkexec`, `runuser`, `run0`) or an engine. A path that does not resolve is refused. No
+  element is `-c`, `-exec`, `--exec`, `-execdir` or `-ok`, and every literal is made of plain
+  characters. Each enum value is checked in the position it fills, so a value cannot become a verb
+  or an option the table refuses. A read never gets more reach than the agent's own user has.
+
+  | Tool | May be called with |
+  | --- | --- |
+  | `df`, `du`, `ls`, `stat`, `findmnt`, `lsblk`, `free`, `uptime`, `ps`, `ss`, `nvidia-smi`, `cat`, `wc` | any plain arguments |
+  | `head`, `tail` | any plain arguments, never `-f`, `-F` or `--follow` (nor an abbreviation, nor in a cluster) |
+  | `systemctl` | first argument `status`, `show`, `is-active`, `is-failed`, `is-enabled`, `list-units` or `list-timers`; never `-H`, `-M`, `--host`, `--machine` |
+  | `journalctl` | never `--vacuum*`, `--rotate`, `--flush`, `--sync`, `--relinquish-var`, `--smart-relinquish-var`, `--setup-keys`, `--update-catalog`, `-f`, `--follow`, `-M`, `--machine` |
+  | `btrfs` | `filesystem` `du`, `df`, `usage` or `show`; `subvolume` `list` or `show`; `qgroup show`; `device stats` without `-z` or `--reset` |
+
 - no container engine: no `docker`, `podman`, `nerdctl`, `ctr`, `crictl`, and no argument naming an
   engine's socket (`docker.sock`, `containerd.sock`, `podman.sock`, `crio.sock`), in any case. An
   engine's socket, and so membership of its group, is root on the host, so the agent never reads
@@ -312,23 +325,26 @@ at the moment of the read, its effective user id is not 0, its process user is t
 and none of its groups (`os.Getgroups()` and its effective group) is root-equivalent: on Linux
 `docker`, `wheel`, `sudo`, `lxd`, `incus-admin`, `libvirt`, `kvm`, `disk` or `root`, on macOS
 `admin` or `wheel`. A group that cannot be named, or an OS the list does not cover, refuses too.
-The check runs before each read, not once at start, and the agent also warns at start. Writes are
+The check runs before each read and the agent also warns at start. A process's groups are fixed when
+it starts, so a group change takes effect at the agent's next restart, not at the next read; the
+per-read check guards the process's identity (a different user, or root). Writes are
 not affected: they are approved plans whose commands the config fixes. This is the stricter of the
 two choices, because a read is the one thing that runs unapproved.
 
 **The path.** A routine reaches a read only through flotillad's worker listener
 (`POST /v1/cases/{id}/host-read`), with its run's own token (a worker-wide token is refused), for
 **its case's own host** and only while the case is open. The run must be of the routine that acts
-on the case's kind and stage (a run token names its routine and cannot hold a case, so that is the
-binding), the action must be one that routine declares (`HOST_READS`), and the read is refused while
-the installation is frozen, the routine's fleet is STOPped or it is paused, or its autonomy is
-`record`. It is not an operator, agent or MCP route (`host_read` is among the tools the MCP server
-must never offer), a shadow run may not call it, a case has at most 20 reads (counted and recorded
-in one transaction, so concurrent reads cannot pass the bound), and the registry's write actions are
-refused on it. Each read is recorded as a `host.read` event on the case, with the routine as its
-actor, beside flotillad's record of the execution; a read whose event cannot be written is reported
-as an error, not as done. A routine shows the model a read's output inside `<<<DATA ...>>>` markers,
-with `<<<` in the output escaped, as it does the case's own text.
+on the case's kind and stage and be of the case's own fleet (a run token names its routine and
+cannot hold a case, so that is the binding), the action must be one that routine declares
+(`HOST_READS`), and the read is refused while the installation is frozen, the routine's fleet is
+STOPped or it is paused, or its autonomy is `record`. It is not an operator, agent or MCP route
+(`host_read` is among the tools the MCP server must never offer), a shadow run may not call it,
+a case has at most 20 reads (counted and recorded in one transaction, so concurrent reads cannot
+pass the bound), and the registry's write actions are refused on it. Each read is recorded as a
+`host.read` event on the case, with the routine as its actor, beside flotillad's record of the
+execution; a read whose event cannot be written is reported as an error, not as done. A routine
+shows the model a read's output inside `<<<DATA ...>>>` markers, with `<<<` in the output escaped,
+as it does the case's own text.
 
 **What a compromised flotillad gains** is the listed reads of each host, at each host's hourly
 rate, for any case host it names, and the output of those reads. It gains no write, no read the

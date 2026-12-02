@@ -18,8 +18,10 @@ var rootGroups = map[string]map[string]bool{
 
 // ReadsBlockedReason is why this process may run no read, or "": it runs as root, as a user other than the config's,
 // or in a root-equivalent group, or its groups cannot be read. It looks at the process itself (euid, egid and
-// os.Getgroups), not at what the user database says, and it is asked before every read: a group added after the
-// agent started counts at the next read. Writes are unaffected: they are approved plans whose commands the config fixes.
+// os.Getgroups), not at what the user database says. A process's groups are fixed when it starts, so asking before
+// every read guards against a process whose identity differs from what the config says, not against a group
+// change: a group added to or removed from the user takes effect at the agent's next restart, not at the next read.
+// Writes are unaffected: they are approved plans whose commands the config fixes.
 func ReadsBlockedReason(cfgUser string) string {
 	gids, err := os.Getgroups()
 	if err != nil {

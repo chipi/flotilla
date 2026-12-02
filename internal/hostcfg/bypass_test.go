@@ -42,31 +42,31 @@ func TestReadBypassesRefused(t *testing.T) {
 		"systemd-run":                 {[]string{bin(t, d, "systemd-run"), "--pipe", "/bin/id"}, `{}`},
 		"curl to DOCKER.SOCK":         {[]string{bin(t, d, "curl"), "--unix-socket", "/run/docker.SOCK", "http://x/"}, `{}`},
 		"env with listed names":       {[]string{bin(t, d, "env"), "{x}"}, enum(`["sudo", "docker"]`)},
-		"an enum naming sudo":         {[]string{bin(t, d, "tool"), "{x}"}, enum(`["sudo"]`)},
-		"an enum naming docker":       {[]string{bin(t, d, "tool"), "{x}"}, enum(`["DOCKER"]`)},
+		"an enum naming sudo":         {[]string{bin(t, d, "df"), "{x}"}, enum(`["sudo"]`)},
+		"an enum naming docker":       {[]string{bin(t, d, "df"), "{x}"}, enum(`["DOCKER"]`)},
 		"a symlink to sudo":           {[]string{link, "/usr/bin/df"}, `{}`},
-		"an enum value --rotate":      {[]string{bin(t, d, "tool"), "{x}"}, enum(`["--rotate"]`)},
-		"an enum value with a space":  {[]string{bin(t, d, "tool"), "{x}"}, enum(`["a b"]`)},
+		"an enum value --rotate":      {[]string{bin(t, d, "df"), "{x}"}, enum(`["--rotate"]`)},
+		"an enum value with a space":  {[]string{bin(t, d, "df"), "{x}"}, enum(`["a b"]`)},
 		"find -exec":                  {[]string{bin(t, d, "find"), "/var", "-exec", "/bin/id"}, `{}`},
-		"a -exec element":             {[]string{bin(t, d, "tool"), "-exec"}, `{}`},
-		"a -c element":                {[]string{bin(t, d, "tool"), "-c"}, `{}`},
+		"a -exec element":             {[]string{bin(t, d, "df"), "-exec"}, `{}`},
+		"a -c element":                {[]string{bin(t, d, "df"), "-c"}, `{}`},
 		"a shell":                     {[]string{bin(t, d, "bash"), "/etc/hostname"}, `{}`},
 		"an interpreter":              {[]string{bin(t, d, "python3.12"), "/etc/hostname"}, `{}`},
 		"xargs":                       {[]string{bin(t, d, "xargs"), "/bin/id"}, `{}`},
 		"busybox":                     {[]string{bin(t, d, "busybox"), "df"}, `{}`},
 		"ssh":                         {[]string{bin(t, d, "ssh"), "host"}, `{}`},
 		"a relative argv[0]":          {[]string{"df", "-h"}, `{}`},
-		"an unclean argv[0]":          {[]string{d + "/../" + filepath.Base(d) + "/tool"}, `{}`},
+		"an unclean argv[0]":          {[]string{d + "/../" + filepath.Base(d) + "/df"}, `{}`},
 		"a command that is not there": {[]string{filepath.Join(d, "missing")}, `{}`},
-		"a wildcard literal":          {[]string{bin(t, d, "tool"), "/var/*"}, `{}`},
-		"a separator literal":         {[]string{bin(t, d, "tool"), "a;b"}, `{}`},
+		"a wildcard literal":          {[]string{bin(t, d, "df"), "/var/*"}, `{}`},
+		"a separator literal":         {[]string{bin(t, d, "df"), "a;b"}, `{}`},
 	} {
 		if err := readBy(t, tc.argv, tc.params); err == nil {
 			t.Errorf("%s: accepted", what)
 		}
 	}
 	// the same shape, harmless, is accepted: the refusals above are for their reasons
-	if err := readBy(t, []string{bin(t, d, "tool"), "-sh", "{x}"}, enum(`["/var", "/srv"]`)); err != nil {
+	if err := readBy(t, []string{bin(t, d, "df"), "-sh", "{x}"}, enum(`["/var", "/srv"]`)); err != nil {
 		t.Fatal(err)
 	}
 }

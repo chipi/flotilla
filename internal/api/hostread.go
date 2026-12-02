@@ -75,6 +75,9 @@ func (s *Server) bindRead(ctx context.Context, c Caller, cs store.Case, action s
 	if j == nil {
 		return problem(403, "%s is not the routine that acts on case %s (%s, stage %q)", c.Run.Routine, cs.ID, cs.Kind, cs.Stage)
 	}
+	if j.Fleet != cs.Fleet {
+		return problem(403, "%s is of fleet %s, case %s of fleet %s", j.ID(), j.Fleet, cs.ID, cs.Fleet)
+	}
 	if !slices.Contains(DeclaredHostReads(j), action) {
 		return problem(403, "%s declares no host read %q", j.ID(), action)
 	}

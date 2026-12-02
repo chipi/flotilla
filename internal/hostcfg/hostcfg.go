@@ -326,6 +326,9 @@ func validRead(a Action) error {
 					bad("argv[0] %q: a read runs no command that is %s", cmd, why)
 				}
 			}
+			if err := checkReadArgv(a, real); err != nil {
+				bad("%v", err)
+			}
 		}
 	}
 	for i, el := range a.Argv {
