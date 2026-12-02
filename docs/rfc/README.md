@@ -62,3 +62,5 @@ landed on an answer.
 - [RFC-0015 — The library in flotilla](RFC-0015-the-library.md) (Draft, 2026-11-26)
 - [RFC-0016 — Blocks and flows](RFC-0016-blocks-and-flows.md) (Accepted, built, 2026-11-27)
 - [RFC-0017 — Performance watch](RFC-0017-performance-watch.md) (Accepted, built, 2026-11-27)
+- [RFC-0018 — Hosts: observe, diagnose, act](RFC-0018-hosts-observe-diagnose-act.md)
+  (Accepted, building, 2026-12-02)

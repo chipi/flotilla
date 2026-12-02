@@ -132,6 +132,7 @@ nav:
     - RFC-0015 — The library in flotilla: rfc/RFC-0015-the-library.md
     - RFC-0016 — Blocks and flows: rfc/RFC-0016-blocks-and-flows.md
     - RFC-0017 — Performance watch: rfc/RFC-0017-performance-watch.md
+    - RFC-0018 — Hosts, observe, diagnose, act: rfc/RFC-0018-hosts-observe-diagnose-act.md
   - In progress:
     - Overview: wip/README.md
     - "Routine versions, stations and harnesses (design)": wip/v2-design.md

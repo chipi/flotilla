@@ -1,0 +1,141 @@
+# RFC-0018 — Hosts: observe, diagnose, act
+
+**Status:** Accepted for building (the operator, 2026-12-02: "document this approach of 3 layers
+and apply it to our existing code"; build all of it for all hosts).
+
+**Builds on:**
+
+- [ADR-0006](../adr/ADR-0006-node-agent.md): the host agent, its allowlist, ceiling and limits;
+- [RFC-0016](RFC-0016-blocks-and-flows.md): blocks and flows; the operator fleet's steps;
+- [RFC-0017](RFC-0017-performance-watch.md): a watch of a ranked cost list;
+- [the health contract](../wip/health-contract.md): one readiness route per system.
+
+## 1. Why
+
+On 2026-12-02 an alert said the X3's CI disk was under 15% free and pointed at its dev Docker
+engine. The homelab session's triage found something else:
+
+- **the trend, not the level:** 31% free on 11-27, 14% on 12-02, about 320 GB in five days. At the
+  fastest day's rate the disk had about one day left. A fixed threshold fires when little time is
+  left;
+- **growth by directory and by date:** a snapshots folder of another project, not the engine the
+  alert named;
+- **the right size:** the disk is btrfs and most snapshots are reflink copies. `du` said 1,271 GB,
+  `btrfs filesystem du` said 464 GB exclusive, which is what a delete would free;
+- **the right output:** a finding routed to the owning project with its evidence, not a cleanup.
+
+flotilla's disk flow had none of this: a fixed 10% threshold, a `du`-blind view, and a cleanup as
+its only action. Each host also has its own ad hoc access: an ssh wrapper for the DGX's GPU mode,
+GitHub workflows for prod's chores, a host agent only on the mini. This RFC sets one model for
+every host.
+
+## 2. The three layers
+
+| Layer | What | How | Trust | Owner |
+| --- | --- | --- | --- | --- |
+| **Observe** | what every host reports, all the time | the installation's collectors into its metrics and logs | read; no approval | the observability stack (the homelab session) |
+| **Diagnose** | what a case needs to know now and is not worth collecting all the time | a host agent's **read** actions, run by an investigate step | read; runs without approval, within the host's limits | flotilla, with each host's allowlist in the private fleets |
+| **Act** | a change on a host | a host agent's **write** actions, from a plan | held at propose; earns auto per action per host (ADR-0008) | flotilla, with the operator's approval |
+
+Rules that follow:
+
+1. **Detection never needs an agent.** Monitors read only layer 1. A host with no agent is still
+   watched.
+2. **A trend is a layer 1 query**, so the collectors carry what trends need (§3).
+3. **A read cannot change anything.** It is an exact argv the host lists, unprivileged, with fixed
+   or enum arguments, a timeout, a rate limit and capped output. Only that makes it safe to run
+   without approval.
+4. **A write is a plan.** Nothing about acting changes: the registry, policy, the plan's hash, the
+   host's own precondition check at execution, the verify step.
+5. **One host agent, deployed the same way everywhere** (the operator, 2026-12-02): one binary and
+   one installer for every host; a host differs only in its config (its reads, its writes, its
+   ceilings), kept per host in the private fleets. Ssh wrappers and one-off workflows become
+   allowlisted actions over time.
+6. **Sizes that predict a delete are exclusive bytes.** On btrfs or ZFS that is the filesystem's
+   own accounting (`btrfs filesystem du`), never `du`.
+
+## 3. Observe: what the collectors carry
+
+Already there on every host this installation watches: filesystem free and size
+(`node_filesystem_*`), GPU mode and processes on the DGX, service checks, CI runner metrics. Two
+additions, both the observability stack's:
+
+- **disk usage by directory:** the top directories two levels under fixed roots (`/home`, `/work`,
+  `/var/lib/docker`, a host's data paths), every 15 to 30 minutes, capped to the top N per root so
+  the series stay bounded; exclusive bytes where the filesystem shares extents;
+- **container engine usage:** images, build cache, volumes (`docker system df`), per engine.
+
+flotilla's monitors use them as they use any series.
+
+## 4. Diagnose: a read class on the host agent
+
+A host's allowlist (ADR-0006 §5) gains a class per action: `read` or `write` (the default, today's
+behaviour). A `read` action:
+
+- runs no `sudo`; its argv takes no parameter, or an enum the host lists;
+- is called by an investigate step as a probe (`host_read`), next to today's `metric` and `series`,
+  on the case's own host only;
+- is signed and logged like any execution, with its own rate limit, timeout and output cap;
+- goes through no plan and no approval: the host's `read_ceiling` (`auto` or `off`, a new host:
+  `off`) decides whether reads run at all.
+
+What a compromised flotillad gains is the listed reads, at the listed rate. Reads whose output
+could carry a secret (an environment, a config file) are not listed.
+
+ADR-0006 is amended for the class and `read_ceiling` when the first read ships.
+
+## 5. Act: unchanged
+
+Write actions are today's. What changes is that more of them get a host to run on: the X3 (cleanup
+only through a matched SOP), the DGX (the GPU mode, replacing the ssh wrapper), prod (the chores the
+infra session listed, at propose permanently for anything irreversible).
+
+## 6. A disk case, end to end
+
+1. **Observe:** `metric-monitor@3` fits free bytes over 24 hours and opens a case when the
+   projected time to full is under 72 hours, or free is below the floor (10%). A host with no data
+   is unknown: its case stays open.
+2. **Diagnose:** the investigate step reads the directory series for where the growth is, then the
+   host's read actions for what is inside (exclusive sizes, ages, the engine's usage).
+3. **Route:** a known path maps to its owner (knowledge in the private fleets). The case carries the
+   finding: time to full, the growing paths with their exclusive bytes, the owner.
+4. **Act:** a matched SOP plans a cleanup, held at propose. Otherwise the finding goes to the owner;
+   how that meets the triage fleet's filing is §8's open question.
+
+## 7. Applied to today's code
+
+| Today | Layer | Change |
+| --- | --- | --- |
+| `metric-monitor@2` (disk, fixed threshold, no data reads as clear) | observe | `metric-monitor@3`: rate trigger, floor, unknown on no data, time to full in the case |
+| `service-monitor@1`, `ranked-watch@1`, `health-probe@1`, the backup monitor | observe | none |
+| `sop-investigate@4` probes `metric`, `series` | diagnose | a `host_read` probe, after the read class exists |
+| `disk.cleanup_known` (record) | act | stays; planned only when an SOP matches |
+| `dgx.gpu_mode_prod`, `dgx.wait_for_holder` (record) | act | a DGX host agent runs the mode switch, replacing the ssh wrapper |
+| the mini's agent (`backup.rerun`) | act | none; its config gains `read_ceiling: off` |
+| none on the X3, DGX, prod | all | an agent each; the X3's first |
+
+## 8. Open questions
+
+- **Routing to an owner and the triage fleet.** The triage fleet turns alerts and errors into
+  issues in a project's repo. An operator case's finding with an owner is close to the same thing.
+  Whether a routed finding goes through triage's filing (its gates, its dedup) or a filing step of
+  its own is the next decision, after the read class.
+- **Who runs the collectors on the X3 and the laptop,** which are dev machines, not servers.
+- **Prod:** whether its chores move from GitHub workflows to its agent, or the agent only dispatches
+  them.
+
+## 9. Steps
+
+1. `metric-monitor@3`, replayed on 30 days of every host before it ships (AGENTS.md rule 3).
+2. The directory and engine collectors (the observability stack's).
+3. The read class: hostcfg, the agent, the probe, the ADR-0006 amendment, with a review.
+4. The agent on every host (the mini, the X3, the DGX, prod, the laptop): the same build and
+   installer, a config per host, the reads first. Each install needs sudo on its host, so the
+   operator runs it.
+5. Routing, with the triage fleet (§8).
+
+## Not covered
+
+- Logs as a diagnose source: an investigate step reads metrics today, not logs.
+- Windows or other operating systems: the agent builds for Linux and macOS.
+- Hosts this installation does not run (a cloud service's own machines).
