@@ -42,6 +42,10 @@ var (
 	ErrHost      = errors.New("envelope: for another host")
 )
 
+// ApprovedRead is the "approved" of a host read (RFC-0018 §4): no plan and no approval, valid only for an action
+// the host's own config classes as a read. "auto" and "user:<name>" cannot collide with it.
+const ApprovedRead = "read"
+
 // Execution is what a host agent is asked to run.
 type Execution struct {
 	ID        string            `json:"id"`

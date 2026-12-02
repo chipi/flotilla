@@ -259,6 +259,13 @@ func run(o opts, log *slog.Logger) error {
 	}
 	defer audit.Close()
 	x := hostexec.New(db, audit, cfg, hostexec.ExecRunner{}, hostexec.LocalChecker{Run: hostexec.ExecRunner{}})
+	if cfg.ReadCeiling == "auto" {
+		// a read is the only thing that runs unapproved, so it never runs with a root-equivalent user's reach
+		if why := hostexec.ReadsBlockedReason(); why != "" {
+			x.ReadsBlocked = why
+			log.Warn("reads refused: "+why, "read_ceiling", cfg.ReadCeiling)
+		}
+	}
 	a := &hostagent.Agent{Addr: o.addr, ServerName: o.serverName, Root: root, Host: cfg.Host, Version: version, Key: key,
 		LoadChain: func() ([]byte, error) { return os.ReadFile(chainPath(o.state)) },
 		SaveChain: func(b []byte) error { return saveChain(o.state, b) },
@@ -276,7 +283,7 @@ func run(o opts, log *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	log.Info("flotilla-host starting", "host", cfg.Host, "addr", o.addr, "ceiling", cfg.Ceiling, "actions", len(cfg.Actions))
+	log.Info("flotilla-host starting", "host", cfg.Host, "addr", o.addr, "ceiling", cfg.Ceiling, "read_ceiling", cfg.ReadCeiling, "actions", len(cfg.Actions))
 	if err := a.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}

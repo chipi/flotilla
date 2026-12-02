@@ -142,10 +142,12 @@ def clean_model_text(text):
     return t if len(t) <= MAX_MODEL_TEXT else t[:MAX_MODEL_TEXT - 1] + "…"
 
 
-def investigated_detail(action, reads, reason, refused=0, failed=0, checks=""):
+def investigated_detail(action, reads, reason, refused=0, failed=0, checks="", host_reads=None):
     """An investigation's detail on the case: the code's fields first (the action, the reads it accepted as JSON, how many it refused
     or that failed, the preconditions), then the model's own words last and labelled. parse_investigated reads only the code's part."""
-    field = json.dumps({"reads": reads, "refused": refused, "failed": failed}, separators=(",", ":"))
+    # host reads ride beside the metric reads, never in them: parse_investigated reads `reads` only
+    field = json.dumps({"reads": reads, "refused": refused, "failed": failed, **({"host_reads": host_reads} if host_reads else {})},
+                       separators=(",", ":"))
     return f"{INVESTIGATED}{action or 'no fix'} | reads: {field}" + (f" | checks: {checks}" if checks else "") + \
         MODEL_SAYS + clean_model_text(reason)
 

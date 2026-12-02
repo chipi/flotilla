@@ -78,6 +78,9 @@ type Executor struct {
 	Check Checker
 	Audit *hostaudit.Log
 	Now   func() time.Time
+	// ReadsBlocked, when set, is why this host runs no reads whatever its config says (the agent's own user is in
+	// a root-equivalent group, so a read would run with more than the config grants).
+	ReadsBlocked string
 
 	db *sql.DB
 	mu sync.Mutex // one execution decided at a time
@@ -164,13 +167,24 @@ func (x *Executor) decide(ctx context.Context, raw []byte) (Result, envelope.Exe
 	if err != nil {
 		return refused(e.ID, err.Error()), e
 	}
+	a := x.Cfg.Actions[e.Action]
+	// the class is this host's own: flotillad cannot send a write as a read, or a read as a write
 	switch {
+	case a.IsRead() && e.Approved != envelope.ApprovedRead:
+		return refused(e.ID, e.Action+" is a read here and runs only as a read"), e
+	case !a.IsRead() && e.Approved == envelope.ApprovedRead:
+		return refused(e.ID, e.Action+" is not a read here"), e
+	case a.IsRead() && x.ReadsBlocked != "":
+		return refused(e.ID, "this host runs no reads: "+x.ReadsBlocked), e
+	case a.IsRead() && x.Cfg.ReadCeiling != "auto":
+		return refused(e.ID, "this host runs no reads (its read_ceiling is "+x.Cfg.ReadCeiling+")"), e
+	case a.IsRead():
+		// within the ceiling; the rate limit below applies like a write's
 	case x.Cfg.Ceiling == "record":
 		return refused(e.ID, "this host accepts nothing (its ceiling is record)"), e
 	case e.Approved == "auto" && x.Cfg.Ceiling != "auto":
 		return refused(e.ID, "approved automatically, above this host's ceiling ("+x.Cfg.Ceiling+")"), e
 	}
-	a := x.Cfg.Actions[e.Action]
 	var n int
 	// what ran or may have run counts; a precondition that no longer held ran nothing
 	if err := x.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM executions WHERE action = ? AND started_at >= ? AND status <> ?`,

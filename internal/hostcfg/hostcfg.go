@@ -92,7 +92,15 @@ type Pre struct {
 	Args map[string]string `json:"args,omitempty"`
 }
 
+// Classes of an action (ADR-0006 amendment, RFC-0018 §4): a write is a plan; a read runs with no plan and no
+// approval when the host's read ceiling is auto, so it may change nothing.
+const (
+	ClassRead  = "read"
+	ClassWrite = "write"
+)
+
 type Action struct {
+	Class   string           `json:"class,omitempty"` // read or write; write when absent
 	Argv    []string         `json:"argv"`
 	Params  map[string]Param `json:"params"`
 	PerHour int              `json:"per_hour"`
@@ -103,9 +111,10 @@ type Action struct {
 // Config is the whole file.
 type Config struct {
 	Host        string            `json:"host"`
-	User        string            `json:"user"`         // the agent's own user (_flotilla on macOS)
-	Ceiling     string            `json:"ceiling"`      // the highest autonomy this host accepts
-	SigningKeys map[string]string `json:"signing_keys"` // key id -> base64 Ed25519 public key (two during a rotation)
+	User        string            `json:"user"`                   // the agent's own user (_flotilla on macOS)
+	Ceiling     string            `json:"ceiling"`                // the highest autonomy this host accepts
+	ReadCeiling string            `json:"read_ceiling,omitempty"` // auto: this host runs its reads; off (also when absent): it runs none
+	SigningKeys map[string]string `json:"signing_keys"`           // key id -> base64 Ed25519 public key (two during a rotation)
 	Actions     map[string]Action `json:"actions"`
 	// The Slack connector (ADR-0006 §1, decided 4): only on the host flotillad names connector_host.
 	Slack *SlackConnector `json:"slack,omitempty"`
@@ -173,6 +182,13 @@ func (c *Config) validate() error {
 	default:
 		bad("ceiling must be record, propose or auto")
 	}
+	switch c.ReadCeiling {
+	case "":
+		c.ReadCeiling = "off"
+	case "auto", "off":
+	default:
+		bad("read_ceiling must be auto or off")
+	}
 	if len(c.SigningKeys) == 0 || len(c.SigningKeys) > 2 {
 		bad("signing_keys: one, or two during a rotation")
 	}
@@ -197,6 +213,10 @@ func (c *Config) validate() error {
 		}
 	}
 	for name, a := range c.Actions {
+		if a.Class == "" {
+			a.Class = ClassWrite
+			c.Actions[name] = a
+		}
 		if err := validAction(name, a); err != nil {
 			errs = append(errs, fmt.Errorf("action %s: %w", name, err))
 		}
@@ -207,9 +227,73 @@ func (c *Config) validate() error {
 // Privileged reports whether the action runs through sudo.
 func (a Action) Privileged() bool { return len(a.Argv) > 0 && a.Argv[0] == Sudo }
 
+// IsRead reports whether the action is a read (a loaded config has every class set).
+func (a Action) IsRead() bool { return a.Class == ClassRead }
+
+// A read may not run as another user, nor reach a container engine: an engine's socket (or its group) is
+// root on the host. No argv element names one of these, as a command or inside a quoted command line.
+var (
+	escalators = map[string]bool{"sudo": true, "sudoedit": true, "doas": true, "su": true, "pkexec": true, "runuser": true, "run0": true}
+	engines    = map[string]bool{"docker": true, "dockerd": true, "docker-compose": true, "podman": true, "nerdctl": true, "ctr": true, "crictl": true, "containerd": true}
+	sockets    = []string{"docker.sock", "containerd.sock", "podman.sock", "crio.sock"}
+	wordRe     = regexp.MustCompile(`[A-Za-z0-9_./-]+`)
+)
+
+// forbiddenInRead names why an argv element may not appear in a read, or "".
+func forbiddenInRead(el string) string {
+	for _, s := range sockets {
+		if strings.Contains(el, s) {
+			return "a container engine's socket"
+		}
+	}
+	for _, w := range wordRe.FindAllString(el, -1) {
+		switch b := filepath.Base(w); {
+		case escalators[b]:
+			return "privilege escalation (" + b + ")"
+		case engines[b]:
+			return "a container engine (" + b + ")"
+		}
+	}
+	return ""
+}
+
+// MaxReadTimeout bounds a read's timeout: flotillad's caller waits for it.
+const MaxReadTimeout = time.Minute
+
+func validRead(a Action) error {
+	var errs []error
+	bad := func(f string, x ...any) { errs = append(errs, fmt.Errorf(f, x...)) }
+	if a.Privileged() {
+		bad("a read runs no %s", Sudo)
+	}
+	for i, el := range a.Argv {
+		if why := forbiddenInRead(el); why != "" {
+			bad("argv[%d] %q: a read runs no %s", i, el, why)
+		}
+	}
+	for pname, p := range a.Params {
+		if p.Kind != "enum" {
+			bad("parameter %s: a read takes no parameter but an enum the config lists", pname)
+		}
+	}
+	if time.Duration(a.Timeout) > MaxReadTimeout {
+		bad("timeout: a read is at most %s", MaxReadTimeout)
+	}
+	return errors.Join(errs...)
+}
+
 func validAction(name string, a Action) error {
 	var errs []error
 	bad := func(f string, x ...any) { errs = append(errs, fmt.Errorf(f, x...)) }
+	switch a.Class {
+	case ClassRead:
+		if err := validRead(a); err != nil {
+			errs = append(errs, err)
+		}
+	case ClassWrite:
+	default:
+		bad("class must be read or write")
+	}
 	if !actionRe.MatchString(name) {
 		bad("the name must be dotted lowercase words")
 	}

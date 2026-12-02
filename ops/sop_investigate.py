@@ -34,7 +34,12 @@ MAX_CASE_TEXT = 2000
 MAX_READS = 6                 # the station's metric reads in one run
 READ_NAME = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]{0,127}$")
 LABEL = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-PROBES = ("metric", "series")   # the tools this routine serves; a station declares the ones it offers in its tool_names
+PROBES = ("metric", "series", "host_read")   # the tools this routine serves; a station declares the ones it offers in its tool_names
+HOST_READ_NAME = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
+HOST_PARAM = re.compile(r"^[A-Za-z0-9._/@%+-]{1,200}$")
+MAX_HOST_PARAMS = 4
+MAX_HOST_TEXT = 3000            # a `host_read`'s output as the model sees it
+CONTROL = re.compile(r"[^\x20-\x7e\n\t]")
 MAX_SERIES_LINES = 20           # a `series` read: the series shown, the characters of the text, of one label value
 MAX_SERIES_TEXT = 2000
 MAX_LABEL_TEXT = 60
@@ -87,6 +92,38 @@ def read_series(args, query=None):
     return "ok", len(rows), text[:MAX_SERIES_TEXT]
 
 
+def allowed_host_reads(environ):
+    """The read actions this routine may ask a host for: HOST_READS, a comma list of action names the installation's hosts list. The model
+    never names one outside it (the host's own config decides besides)."""
+    names = [n.strip() for n in str((environ or {}).get("HOST_READS") or "").split(",") if n.strip()]
+    return [n for n in names if HOST_READ_NAME.fullmatch(n)]
+
+
+def read_host(args, case, allowed, call):
+    """One `host_read` {"action": <a listed read>, "params": {<enum name>: <value>, optional}}: (state, item, text). call(case_id, action,
+    params) asks flotillad, which runs it on the case's own host with no plan and no approval, and returns the host's result. state is ok
+    (the host ran it), refused (an action that is not listed, or a param that is not plain: never sent) or failed (the host refused or
+    failed it, or flotillad could not be reached). The item is what the case keeps: the action, the host's status and the output's hash."""
+    action, params = (args or {}).get("action"), (args or {}).get("params")
+    if params is not None and not (isinstance(params, dict) and len(params) <= MAX_HOST_PARAMS and
+                                   all(isinstance(k, str) and isinstance(v, str) and HOST_PARAM.fullmatch(k) and HOST_PARAM.fullmatch(v)
+                                       for k, v in params.items())):
+        return "refused", None, "<read refused: params are at most four plain name and value pairs>"
+    if not isinstance(action, str) or not HOST_READ_NAME.fullmatch(action) or action not in allowed:
+        return "refused", None, f"<read refused: action is one of {', '.join(allowed) or 'none'}>"
+    try:
+        res = call(case.get("id"), action, params or None)
+    except Exception as e:  # flotillad unreachable, or it refused: a finding, not a crash
+        return "failed", {"action": action, "status": "failed"}, f"<read failed: {type(e).__name__}: {e}>"[:300]
+    status = str(res.get("status") or "unknown")[:30]
+    item = {"action": action, "status": status, **({"output_sha256": res["output_sha256"]} if res.get("output_sha256") else {})}
+    if status != "done":
+        return "failed", item, f"<read {clean_label(status)}: {CONTROL.sub('?', str(res.get('detail') or ''))[:200]}>"
+    out = CONTROL.sub("?", str(res.get("output") or ""))
+    more = len(out) - MAX_HOST_TEXT
+    return "ok", item, (out[:MAX_HOST_TEXT] + (f"\n(+{more} more characters)" if more > 0 else "")) or "no output"
+
+
 def tool_names(doc):
     """The probes the station declares that this routine serves, in its order: `metric` when it declares none."""
     names = [n for n in (doc.get("tool_names") or []) if n in PROBES]
@@ -103,13 +140,23 @@ class Reads:
     (name, instance, value: all validated, never the model's text) and how many it refused or that failed. A `series` read keeps the
     number of series it returned as its value."""
 
-    def __init__(self, query=None, allowed=("metric", "series")):
+    def __init__(self, query=None, allowed=("metric", "series"), host_read=None):
         self.items, self.refused, self.failed, self.query, self.allowed = [], 0, 0, query, list(allowed)
+        self.host_read, self.host_items = host_read, []   # host_read(args) -> (state, item, text), when the station offers it
 
     def tool(self, name, args):
         if name not in self.allowed:
             return f"<unknown probe: {name}>"
         args = args if isinstance(args, dict) else {}
+        if name == "host_read":
+            state, item, text = self.host_read(args) if self.host_read else ("refused", None, "<read refused: no host read here>")
+            if item:
+                self.host_items.append(item)
+            if state != "ok":
+                self.refused, self.failed = self.refused + (state == "refused"), self.failed + (state == "failed")
+            loaded.record("probe", "untrusted", f"host_read {str(args.get('action'))[:80]}", f"investigate read ({state})",
+                          hashlib.sha256(text.encode()).hexdigest())
+            return text
         state, value, text = (read_series if name == "series" else read_metric)(args, self.query)
         if state == "refused":
             self.refused += 1
@@ -123,12 +170,15 @@ class Reads:
         return text
 
 
-def task_slots(case, actions, why):
+def task_slots(case, actions, why, host_reads=None):
     shown = {"kind": case.get("kind"), "target": case.get("target"), "data": sops.case_data(case)}
     text = json.dumps(shown)[:MAX_CASE_TEXT].replace("<<<", "‹‹‹")
     offered = "\n".join(f"- {a['name']}: risk {a.get('risk')}, checked by {(a.get('check') or {}).get('verify') or 'a person'}"
                         for a in actions) or "(none)"
-    return {"case": text, "actions": offered, "why": " ".join(str(why or "").split())[:300]}
+    slots = {"case": text, "actions": offered, "why": " ".join(str(why or "").split())[:300]}
+    if host_reads is not None:   # only a station that offers the probe has the slot in its text
+        slots["host_reads"] = "\n".join(f"- {n}" for n in host_reads) or "(none)"
+    return slots
 
 
 def candidates(registry, kind):
@@ -158,7 +208,7 @@ def gate(decision, registry, case):
     return "fix", pool[name], reason
 
 
-def run_investigate(case, environ, registry, fleet, stage="shadow", client=None, query=None, fetch=None):
+def run_investigate(case, environ, registry, fleet, stage="shadow", client=None, query=None, fetch=None, host_call=None):
     import harness
     import model_client
     import stations
@@ -168,7 +218,9 @@ def run_investigate(case, environ, registry, fleet, stage="shadow", client=None,
     doc = st.station(STATION)
     pool = candidates(registry, case.get("kind"))
     stage_data = case.get("stage_data") if isinstance(case.get("stage_data"), dict) else {}
-    slots = task_slots(case, pool, stage_data.get("why"))
+    probes = tool_names(doc)
+    allowed = allowed_host_reads(environ)
+    slots = task_slots(case, pool, stage_data.get("why"), allowed if "host_read" in probes else None)
     system = st.render(STATION, "system", {}, fleet=fleet, environ=environ)
     task = st.render(STATION, "task", slots, fleet=fleet, environ=environ)
     limits = doc.get("limits") or {}
@@ -182,8 +234,13 @@ def run_investigate(case, environ, registry, fleet, stage="shadow", client=None,
         r = client.chat(doc["model"], messages, max_tokens=1500, timeout=timeout, step=step + 1, station=STATION,
                         texts=[system.record(), task.record()], decision_key=case.get("id"), role="operator")
         return r["content"], r.get("usage") or {}
-    probes = tool_names(doc)
-    reads = Reads(query, allowed=probes)
+    host_read = None
+    if "host_read" in probes:
+        # the client is made inside the call, so a missing token or URL is a failed read, not a crash
+        def ask_host(*a):
+            return (host_call or default_host_call(environ))(*a)
+        host_read = lambda args: read_host(args, case, allowed, ask_host)  # noqa: E731
+    reads = Reads(query, allowed=probes, host_read=host_read)
     try:
         res = harness.run_json_step(
             [{"role": "system", "content": system.text}, {"role": "user", "content": task.text}],
@@ -198,7 +255,7 @@ def run_investigate(case, environ, registry, fleet, stage="shadow", client=None,
                                                                               reads.refused, reads.failed)}
 
     def detail(action, reason, checks=""):
-        return sop_act.investigated_detail(action, reads.items, reason, reads.refused, reads.failed, checks)
+        return sop_act.investigated_detail(action, reads.items, reason, reads.refused, reads.failed, checks, reads.host_items)
     try:
         kind, action, reason = gate(res.decision, registry, case)
         if kind == "escalate":
@@ -210,6 +267,12 @@ def run_investigate(case, environ, registry, fleet, stage="shadow", client=None,
     if state != "holds":
         return {"outcome": "escalate" if state == "unknown" else "resolved_itself", "detail": detail(action["name"], "", lines)}
     return {"outcome": "plan", "action": action["name"], "params": params, "detail": detail(action["name"], reason, "; ".join(lines))}
+
+
+def default_host_call(environ):
+    """flotillad's worker listener, with this run's own token (ops/flotilla_api.py): the call a `host_read` makes."""
+    import flotilla_api
+    return flotilla_api.from_env(environ).host_read
 
 
 def seconds(text):

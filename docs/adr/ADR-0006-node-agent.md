@@ -1,7 +1,8 @@
 # ADR-0006 — The flotilla node agent: host actions and connectors, on any host
 
 **Status:** Accepted (operator, 2026-11-09), after its open questions were answered and an advisor
-review's changes applied the same day.
+review's changes applied the same day. *Amended 2026-12-02: the read class and `read_ceiling`
+(below).*
 **Date:** 2026-11-09 **Builds on:** [ADR-0005](ADR-0005-agent-pipeline.md) (writes run through an
 actuator, designed in its own ADR), [ADR-0002](ADR-0002-run-in-docker.md) (deploys over SSH).
 
@@ -253,6 +254,58 @@ CLI.
    remains the fix, decided again at the first promotion to propose.
 5. **The local store is SQLite,** with the pure-Go driver flotillad already uses; `started` is
    recorded before the command runs (§7).
+
+## Amendment (2026-12-02): the read class and `read_ceiling`
+
+[RFC-0018](../rfc/RFC-0018-hosts-observe-diagnose-act.md) §4 gives a host's allowlist (§5) a second
+kind of action, so an investigation can look at its own host without a plan. §4 to §7 stand for
+every write; this adds a class beside them.
+
+**The class.** Each action in a host's config has a `class`: `write` (the default, and every action
+today) or `read`. A read is an exact argv like any other, with these refusals **at config load**:
+
+- no `sudo`, and no other way to run as another user (`doas`, `su`, `pkexec`, `runuser`, `run0`),
+  named as a command or inside a quoted command line: a read never gets more reach than the agent's
+  own user has;
+- no container engine: no `docker`, `podman`, `nerdctl`, `ctr`, `crictl`, and no argument naming an
+  engine's socket (`docker.sock`, `containerd.sock`, `podman.sock`, `crio.sock`). An engine's socket,
+  and so membership of its group, is root on the host, so the agent never reads through one. Engine
+  facts come to a read as a file a root-owned timer writes, which the read prints;
+- no parameter but an `enum` the config lists (no pattern, and no free text: nothing in a read's
+  argv comes from a caller that the host did not write);
+- a rate limit, a timeout of at most a minute and a capped output, as for a write.
+
+**`read_ceiling`.** The config's `read_ceiling` is `auto` or `off`, and `off` when absent: a new host
+runs no reads. It is separate from `ceiling` (§5), which stays about writes and plans: a host at
+`ceiling: record` can run reads, and a host at `auto` for writes runs none until its `read_ceiling`
+says so.
+
+**Execution.** flotillad signs a read as it signs any execution (§4), with `approved` set to
+`read`. The agent decides the class from **its own config, never the envelope's word**: an action
+the config calls a read runs only with `approved: read`, and an action it calls a write is refused
+under `approved: read`. So a compromised flotillad cannot pass a write off as a read, or run a read
+as an approved write. A read is refused at `read_ceiling: off`, and it counts against its action's
+hourly limit like a write. It is logged in the audit log (§8) as `started` and `result` with its
+output's hash, and its output is capped at 16 KiB, the hash covering all of it. It has no plan and
+no approval, and policy's autonomy ladder never sees it.
+
+**Root-equivalent agent users.** At start, an agent whose `read_ceiling` is `auto` checks its own
+user's groups. If the user is in `docker`, `wheel`, `sudo`, `lxd` or `disk`, or the groups cannot
+be read, the agent logs a warning and refuses every read until it is restarted without that
+membership. Writes are not affected: they are approved plans whose commands the config fixes.
+This is the stricter of the two choices, because a read is the one thing that runs unapproved.
+
+**The path.** A routine reaches a read only through flotillad's worker listener
+(`POST /v1/cases/{id}/host-read`), with its run's own token, for **its case's own host** and only
+while the case is open. It is not an operator, agent or MCP route (`host_read` is among the tools
+the MCP server must never offer), a shadow run may not call it, a case has at most 20 reads, and
+the registry's write actions are refused on it. Each read is recorded as a `host.read` event on the
+case, with the routine as its actor, beside flotillad's record of the execution.
+
+**What a compromised flotillad gains** is the listed reads of each host, at each host's hourly
+rate, for any case host it names, and the output of those reads. It gains no write, no read the
+host does not list, and no read on a host whose `read_ceiling` is `off`. A read's output could
+hold a secret, so a host lists no read of an environment or a config file.
 
 ## References
 

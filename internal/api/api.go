@@ -220,6 +220,7 @@ func (s *Server) WorkerHandler() http.Handler {
 	m.Handle("GET /v1/cases", s.auth(ActCaseRead, s.cases))
 	m.Handle("GET /v1/cases/{id}", s.auth(ActCaseRead, s.caseShow))
 	m.Handle("POST /v1/cases/{id}/notes", s.auth(ActNotePropose, s.caseNote))
+	m.Handle("POST /v1/cases/{id}/host-read", s.auth(ActHostRead, s.hostRead))
 	return m
 }
 

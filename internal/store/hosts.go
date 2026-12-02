@@ -257,6 +257,13 @@ func (s *Store) StartHostExecution(ctx context.Context, x HostExecution) error {
 	return nil
 }
 
+// CountHostReads is how many reads a case has sent to hosts (RFC-0018 §4: executions approved "read").
+func (s *Store) CountHostReads(ctx context.Context, caseID string) (int, error) {
+	var n int
+	err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM host_executions WHERE case_id = ? AND approved = 'read'`, caseID).Scan(&n)
+	return n, err
+}
+
 // EndHostExecution records what came back (or that nothing could be sent).
 func (s *Store) EndHostExecution(ctx context.Context, id, status string, exitCode int, outputSHA, detail, chainHead string) error {
 	var ended any

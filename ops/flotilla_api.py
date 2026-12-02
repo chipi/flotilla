@@ -34,6 +34,11 @@ class Client:
     def case(self, case_id):
         return self._do("GET", "/v1/cases/" + urllib.parse.quote(case_id))
 
+    def host_read(self, case_id, action, params=None, host=None):
+        """One read on the case's own host (RFC-0018 §4): no plan and no approval; the host decides whether it runs."""
+        body = {"action": action, **({"params": params} if params else {}), **({"host": host} if host else {})}
+        return self._do("POST", "/v1/cases/" + urllib.parse.quote(case_id) + "/host-read", body)
+
     def propose_note(self, case_id, text):
         return self._do("POST", "/v1/cases/" + urllib.parse.quote(case_id) + "/notes", {"text": text})
 
