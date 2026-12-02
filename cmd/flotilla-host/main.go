@@ -60,8 +60,8 @@ func main() {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	var o opts
 	fs.StringVar(&o.config, "config", "/etc/flotilla-host/config.json", "this host's config")
-	fs.StringVar(&o.state, "state", "/var/db/flotilla-host", "the key, the certificate and the executions store")
-	fs.StringVar(&o.audit, "audit", "/var/log/flotilla-host/audit.jsonl", "the audit log")
+	fs.StringVar(&o.state, "state", hostcfg.DefaultAgentPaths.State, "the key, the certificate and the executions store")
+	fs.StringVar(&o.audit, "audit", hostcfg.DefaultAgentPaths.Audit, "the audit log")
 	fs.StringVar(&o.addr, "addr", "", "flotillad's host endpoint, host:port")
 	fs.StringVar(&o.serverName, "server-name", "", "flotillad's name in its certificate")
 	fs.StringVar(&o.root, "root", "/etc/flotilla-host/root.crt", "the root CA's certificate")

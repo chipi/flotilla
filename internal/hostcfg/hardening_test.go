@@ -166,3 +166,26 @@ func TestRecheckReadAtRunTime(t *testing.T) {
 		t.Error("a relative command: accepted")
 	}
 }
+
+// A config with reads is never loaded without knowing where the agent keeps its own files: an empty AgentPaths
+// would drop their protection without a word. Parse and Load fill in the agent's defaults.
+func TestReadsNeedTheAgentsPaths(t *testing.T) {
+	d := t.TempDir()
+	argv := []string{bin(t, d, "cat"), "/var/log/agent/key.pem"}
+	for what, ap := range map[string]AgentPaths{
+		"none":     {},
+		"no audit": {State: "/var/log/agent"},
+		"no state": {Audit: "/var/log/agent2/audit.jsonl"},
+	} {
+		if err := readWithAgent(t, ap, ``, []string{bin(t, d, "cat"), "/var/log/syslog"}, `{}`); err == nil {
+			t.Errorf("%s: a read loaded without the agent's paths", what)
+		}
+	}
+	if err := readWithAgent(t, AgentPaths{State: "/var/log/agent", Audit: "/var/log/agent2/audit.jsonl"}, ``, argv, `{}`); err == nil {
+		t.Error("the key under the state directory: accepted")
+	}
+	b, _ := json.Marshal([]string{bin(t, d, "cat"), DefaultAgentPaths.State + "/key.pem"})
+	if _, err := Parse([]byte(cfg(`"read_ceiling": "auto", `, read(string(b), `{}`)))); err == nil {
+		t.Error("Parse: the default state directory is not protected")
+	}
+}

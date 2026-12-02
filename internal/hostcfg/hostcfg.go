@@ -154,7 +154,7 @@ var (
 )
 
 // Load reads and validates a host's config; every problem is named.
-func Load(path string) (*Config, error) { return LoadWith(path, AgentPaths{}) }
+func Load(path string) (*Config, error) { return LoadWith(path, DefaultAgentPaths) }
 
 // LoadWith loads the config with the agent's own paths, which no read may open.
 func LoadWith(path string, ap AgentPaths) (*Config, error) {
@@ -165,7 +165,8 @@ func LoadWith(path string, ap AgentPaths) (*Config, error) {
 	return ParseWith(raw, ap)
 }
 
-func Parse(raw []byte) (*Config, error) { return ParseWith(raw, AgentPaths{}) }
+// Parse validates a config for an agent on its default paths.
+func Parse(raw []byte) (*Config, error) { return ParseWith(raw, DefaultAgentPaths) }
 
 // AgentPaths are where the running agent keeps its own files, from its flags: no read opens any of them.
 type AgentPaths struct {
@@ -173,6 +174,9 @@ type AgentPaths struct {
 	Audit string // the audit log file
 	Key   string // the agent's key file
 }
+
+// DefaultAgentPaths are the agent's flag defaults: Parse and Load protect these, so no caller loads reads unprotected.
+var DefaultAgentPaths = AgentPaths{State: "/var/db/flotilla-host", Audit: "/var/log/flotilla-host/audit.jsonl"}
 
 func ParseWith(raw []byte, ap AgentPaths) (*Config, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -259,6 +263,9 @@ func (c *Config) validate() error {
 		}
 		if err := validAction(name, a, rc); err != nil {
 			errs = append(errs, fmt.Errorf("action %s: %w", name, err))
+		}
+		if a.Class == ClassRead && (c.agent.State == "" || c.agent.Audit == "") {
+			bad("action %s: a read needs the agent's state and audit paths, which no read may open", name)
 		}
 	}
 	return errors.Join(errs...)
