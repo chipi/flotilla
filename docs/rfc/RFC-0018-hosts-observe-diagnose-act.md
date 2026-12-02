@@ -89,6 +89,12 @@ behaviour). A `read` action:
 What a compromised flotillad gains is the listed reads, at the listed rate. Reads whose output
 could carry a secret (an environment, a config file) are not listed.
 
+"No `sudo`" is not enough on its own (the infra session, 2026-12-02): membership of the `docker`
+group is root-equivalent, and `docker system df` needs it. The agent's user is in no group that
+grants root (`docker`, `wheel`, `sudo`, `lxd`, `disk`), and a read never calls a container engine
+or its socket. Anything that needs one is written by a root-owned timer to a file the read
+returns (on prod, the engine's usage as `docker system df --format json`).
+
 ADR-0006 is amended for the class and `read_ceiling` when the first read ships.
 
 ## 5. Act: unchanged
@@ -131,8 +137,16 @@ infra session listed, at propose permanently for anything irreversible).
   step fits there); the laptop has none.
 - **Snapshot usage needs root.** What snapshots pin (rule 6) is not readable by an unprivileged
   read: a privileged collector, or a write-class action held at propose, would carry it.
-- **Prod:** whether its chores move from GitHub workflows to its agent, or the agent only dispatches
-  them.
+- **Prod** (the infra session's recommendation, 2026-12-02, for the operator to decide):
+  - one write action only: removing images that no compose project on the host references, by an
+    exact argv (never a prune, never volumes), skipping any image built on the host, since it
+    cannot be pulled again;
+  - a media sweep that deletes after comparing with the cold copy stays the reviewed workflow,
+    which the agent dispatches dry first; a real run is at propose;
+  - pruning a migration's undo copies stays at propose permanently, and waits until a verify
+    result is stored;
+  - read-only workflows (a backup dry run, a capacity check, a corpus inspection without writes)
+    could be dispatched; deploys, terraform, snapshots and restores stay operator-run.
 
 ## 9. Steps
 
