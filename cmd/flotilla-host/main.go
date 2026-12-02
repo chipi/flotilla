@@ -82,7 +82,7 @@ func main() {
 		err = link(o, log)
 	case "sudoers":
 		var cfg *hostcfg.Config
-		if cfg, err = hostcfg.Load(o.config); err == nil {
+		if cfg, err = hostcfg.LoadWith(o.config, o.agentPaths()); err == nil {
 			var s string
 			if s, err = cfg.Sudoers(); err == nil {
 				fmt.Print(s)
@@ -102,6 +102,11 @@ func (o opts) need() error {
 		return errors.New("-addr and -server-name are required")
 	}
 	return nil
+}
+
+// agentPaths are the agent's own files as its flags place them: no read opens any of them.
+func (o opts) agentPaths() hostcfg.AgentPaths {
+	return hostcfg.AgentPaths{State: o.state, Audit: o.audit, Key: keyPath(o.state)}
 }
 
 func keyPath(state string) string   { return filepath.Join(state, "key.pem") }
@@ -150,7 +155,7 @@ func enrol(o opts, stdin *os.File) error {
 	}
 	name := o.identity // a link enrols under its worker identity, with no host config
 	if name == "" {
-		cfg, err := hostcfg.Load(o.config)
+		cfg, err := hostcfg.LoadWith(o.config, o.agentPaths())
 		if err != nil {
 			return err
 		}
@@ -233,7 +238,7 @@ func run(o opts, log *slog.Logger) error {
 	// the agent's own lines also go to flotillad while connected (the file stays the full record)
 	fw := hostagent.NewForwarder(log.Handler())
 	log = slog.New(fw)
-	cfg, err := hostcfg.Load(o.config)
+	cfg, err := hostcfg.LoadWith(o.config, o.agentPaths())
 	if err != nil {
 		return err
 	}

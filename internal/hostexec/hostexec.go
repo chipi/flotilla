@@ -180,6 +180,11 @@ func (x *Executor) decide(ctx context.Context, raw []byte) (Result, envelope.Exe
 	case a.IsRead() && x.ReadsGuard != nil && x.ReadsGuard() != "":
 		return refused(e.ID, "this host runs no reads: "+x.ReadsGuard()), e
 	case a.IsRead():
+		// the command and its paths as they are on the disk now, not as they were when the config loaded: a refusal
+		// is in the audit log with the rest
+		if err := x.Cfg.RecheckRead(argv); err != nil {
+			return refused(e.ID, "this read no longer holds: "+err.Error()), e
+		}
 		// within the ceiling; the rate limit below applies like a write's
 	case x.Cfg.Ceiling == "record":
 		return refused(e.ID, "this host accepts nothing (its ceiling is record)"), e

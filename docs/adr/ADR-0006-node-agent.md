@@ -267,7 +267,9 @@ today) or `read`. A read is an exact argv like any other, with these refusals **
 - **an explicit allowlist of read tools and of each tool's options, in code, not a denylist.** The
   command is an absolute path that is already clean and is resolved through its symlinks, the
   resolved path lives in `/usr/bin`, `/bin`, `/usr/sbin` or `/sbin` (and, on macOS only,
-  `/opt/homebrew/bin` or `/usr/local/bin`), and the resolved, lowercased basename must be one of
+  `/opt/homebrew/bin` or `/usr/local/bin`: those two are writable by an admin, so the agent's user
+  must not be one, which the group check below enforces), and the resolved, lowercased basename
+  must be one of
   the tools below, called as the table says. An option not in the table is refused, whatever it
   does; a long option is matched whole, so an abbreviation is refused, and a short option may sit in
   a cluster of listed letters. Everything else is
@@ -293,7 +295,7 @@ today) or `read`. A read is an exact argv like any other, with these refusals **
   | `ss` | `-t -u -l -n -p -H -s -a -4 -6` only; never `-K`, `-D`, `--kill`, `--diag` or a filter |
   | `nvidia-smi` | `-q`, `-L`, `-i`, `--query-gpu`, `--query-compute-apps`, `--format`; never a reset or a setting |
   | `cat`, `head`, `tail`, `wc` | `head` and `tail` take `-n N` and `-c N` only; `wc` takes `-l -w -c -m -L`; literal paths from the file list below, never an enum value, never `-f` or `--follow` |
-  | `systemctl` | first argument `status`, `show`, `is-active`, `is-failed`, `is-enabled`, `list-units` or `list-timers`; then `--no-pager --plain --all --full -t --state -n -p` and unit names; never `--root`, `--user`, `-H`, `-M` |
+  | `systemctl` | first argument `status`, `show`, `is-active`, `is-failed`, `is-enabled`, `list-units` or `list-timers`; then `--no-pager --plain --all --full -t --state -n` and unit names; `show` must name `-p` properties from `ActiveState SubState LoadState UnitFileState MainPID ExecMainStartTimestamp ExecMainStatus NRestarts MemoryCurrent CPUUsageNSec ActiveEnterTimestamp Result` (a bare `show` prints `Environment`); never `--root`, `--user`, `-H`, `-M` |
   | `journalctl` | `-u -n --since --until -p -o` (formats `short`, `short-iso`, `json`, `cat`) `--no-pager -b -k --list-boots --disk-usage`; never `--file`, `--root`, `--directory`, `--cursor-file`, `--vacuum*`, `--rotate`, `--flush`, `--sync`, `-f` |
   | `btrfs` | `filesystem` `du`, `df`, `usage` or `show`; `subvolume` `list` or `show`; `qgroup show`; `device stats` without `-z` or `--reset` |
 
@@ -302,11 +304,21 @@ today) or `read`. A read is an exact argv like any other, with these refusals **
   one of `/proc/meminfo`, `/proc/loadavg` or `/proc/mounts`, or is under the config's
   `read_files_dir` (files a root-owned timer writes; never under `/etc`, `/root`, `/home`, `/proc`,
   `/sys`, `/dev`, `/var/db` or `/var/log`, and never holding a Slack token file). No path is
-  `/proc/<pid>/`, `/proc/self/` or the agent's own state (any path naming `flotilla-host`), or a
-  Slack token file, and a link under `/var/log` or `read_files_dir` that resolves elsewhere is
-  checked again at its target. The paths of `du`, `ls`, `stat`, `df`, `findmnt` and `lsblk` get the
-  same `/proc`, agent-state and token refusals but no prefix list: they print sizes and names, not
+  `/proc/<pid>/`, `/proc/self/`, a Slack token file, or the agent's own files: its state
+  directory, key and audit log (and the audit log's directory, and its rotations) as the agent's
+  `-state` and `-audit` flags place them, which the agent hands to the config check at load, and
+  as a second layer any path naming `flotilla-host`. A link that resolves elsewhere is checked
+  again at its target. The paths of `du`, `ls`, `stat`, `df`, `findmnt` and `lsblk` get the same
+  `/proc`, agent-file and token refusals but no prefix list: they print sizes and names, not
   content.
+
+  **Values.** A value (an enum value or a literal after an option such as `-u`, `-i`, `-x`)
+  starts with a letter or a digit, so it cannot be an option in disguise; a leading `-` is kept
+  only where it is the documented value (`--since -1h`, `--sort -rss`).
+
+  **At run time.** Before each read the agent resolves the command and every path argument again
+  and applies the directory, tool, option and path rules to what is on the disk then. A link
+  swapped in since the config loaded makes the read refused, and the refusal is in the audit log.
 
 - no container engine: no `docker`, `podman`, `nerdctl`, `ctr`, `crictl`, and no argument naming an
   engine's socket (`docker.sock`, `containerd.sock`, `podman.sock`, `crio.sock`), in any case. An

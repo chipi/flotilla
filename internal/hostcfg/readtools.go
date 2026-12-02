@@ -53,7 +53,58 @@ func forbiddenElement(el string) string {
 // secret (the Slack tokens).
 type readCtx struct {
 	filesDir  string
-	protected []string
+	protected []string // a path, or a directory with all under it
+	prefixes  []string // files that share a prefix (the audit log and its rotations)
+}
+
+// skipResolve is where a link is not followed: /proc and /sys hold links by design.
+func skipResolve(p string) bool {
+	return strings.HasPrefix(p, "/proc/") || strings.HasPrefix(p, "/sys/")
+}
+
+// resolved runs check on the path and, when a link makes it another path, on that too.
+func resolved(p string, check func(string) error) error {
+	if err := check(p); err != nil {
+		return err
+	}
+	if skipResolve(p) {
+		return nil
+	}
+	if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
+		if err := check(real); err != nil {
+			return fmt.Errorf("path %q resolves to %q: %w", p, real, err)
+		}
+	}
+	return nil
+}
+
+// withResolved lists each path and, where a link makes it another, that one too.
+func withResolved(paths []string) []string {
+	out := append([]string(nil), paths...)
+	for _, p := range paths {
+		if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
+			out = append(out, real)
+		}
+	}
+	return out
+}
+
+// agentProtected is the agent's own files: its state directory, key, and audit log (and the directory it sits in
+// when that is the agent's own).
+func (ap AgentPaths) protected() (under, prefixes []string) {
+	for _, p := range []string{ap.State, ap.Key} {
+		if p != "" {
+			under = append(under, filepath.Clean(p))
+		}
+	}
+	if ap.Audit != "" {
+		a := filepath.Clean(ap.Audit)
+		prefixes = append(prefixes, a)
+		if dir := filepath.Dir(a); !slices.Contains([]string{"/", "/var", "/var/log", "/var/db", "."}, dir) {
+			under = append(under, dir)
+		}
+	}
+	return withResolved(under), withResolved(prefixes)
 }
 
 var (
@@ -80,23 +131,18 @@ func (rc readCtx) anyPath(p string) error {
 			return fmt.Errorf("path %q: a protected file", p)
 		}
 	}
+	for _, s := range rc.prefixes {
+		if strings.HasPrefix(p, s) {
+			return fmt.Errorf("path %q: the agent's audit log", p)
+		}
+	}
 	return nil
 }
 
 // readPath checks a path whose content a read prints (cat, head, tail, wc): anyPath, and one of the fixed places or
 // the config's read_files_dir. A link that resolves is checked again at what it points to.
 func (rc readCtx) readPath(p string) error {
-	if err := rc.lexical(p); err != nil {
-		return err
-	}
-	if runtime.GOOS == "linux" && !strings.HasPrefix(p, "/proc/") && !strings.HasPrefix(p, "/sys/") {
-		if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
-			if err := rc.lexical(real); err != nil {
-				return fmt.Errorf("path %q resolves to %q: %w", p, real, err)
-			}
-		}
-	}
-	return nil
+	return resolved(p, rc.lexical)
 }
 
 func (rc readCtx) lexical(p string) error {
@@ -109,6 +155,12 @@ func (rc readCtx) lexical(p string) error {
 	prefixes := readPrefixes
 	if rc.filesDir != "" {
 		prefixes = append(append([]string(nil), prefixes...), rc.filesDir+"/")
+	}
+	// where the system links these (macOS: /var is /private/var), the resolved places count too
+	for _, pre := range append([]string(nil), prefixes...) {
+		if real, err := filepath.EvalSymlinks(strings.TrimSuffix(pre, "/")); err == nil && real+"/" != pre {
+			prefixes = append(prefixes, real+"/")
+		}
 	}
 	for _, pre := range prefixes {
 		if strings.HasPrefix(p, pre) && len(p) > len(pre) {
@@ -146,6 +198,7 @@ type toolSpec struct {
 	opts  map[string]optv
 	verb  func(string) bool                           // the first argument, when the tool has one
 	pos   func(rc readCtx, a string, enum bool) error // a positional argument; nil refuses any
+	post  func(args []string) string                  // a rule on the whole argument list
 	btrfs bool                                        // checked by checkBtrfs instead
 }
 
@@ -179,16 +232,18 @@ func in(fold, signed bool, names ...string) optv {
 func one(names ...string) optv { m := set(names...); return func(s string) bool { return m[s] } }
 
 var (
-	digits   = re(`^[0-9]{1,9}$`)
-	word     = re(`^[A-Za-z0-9._:-]{1,64}$`)
-	words    = re(`^[A-Za-z0-9._,-]{1,100}$`)
-	sizeVal  = re(`^[0-9]{0,6}[KMGT]?$|^[0-9]{1,6}$`)
-	whenVal  = re(`^[A-Za-z0-9:._+-]{1,40}$`)
-	prioVal  = re(`^(emerg|alert|crit|err|warning|notice|info|debug|[0-7])(\.\.(emerg|alert|crit|err|warning|notice|info|debug|[0-7]))?$`)
-	nvQuery  = re(`^[a-z][a-z0-9_.]*(,[a-z][a-z0-9_.]*)*$`)
-	nvID     = re(`^[A-Za-z0-9,-]{1,100}$`)
-	unitVal  = re(`^[A-Za-z0-9@._:-]{1,100}$`)
-	propVal  = re(`^[A-Za-z]+(,[A-Za-z]+)*$`)
+	digits  = re(`^[0-9]{1,9}$`)
+	word    = re(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+	words   = re(`^[A-Za-z0-9][A-Za-z0-9._,-]{0,99}$`)
+	sizeVal = re(`^[0-9]{0,6}[KMGT]?$|^[0-9]{1,6}$`)
+	whenVal = re(`^[A-Za-z0-9:._+-]{1,40}$`)
+	prioVal = re(`^(emerg|alert|crit|err|warning|notice|info|debug|[0-7])(\.\.(emerg|alert|crit|err|warning|notice|info|debug|[0-7]))?$`)
+	nvQuery = re(`^[a-z][a-z0-9_.]*(,[a-z][a-z0-9_.]*)*$`)
+	nvID    = re(`^[A-Za-z0-9][A-Za-z0-9,-]{0,99}$`)
+	unitVal = re(`^[A-Za-z0-9][A-Za-z0-9@._:-]{0,99}$`)
+	// show prints the whole manager, Environment included, unless it names its properties from this list
+	propVal = in(false, false, "ActiveState", "SubState", "LoadState", "UnitFileState", "MainPID", "ExecMainStartTimestamp",
+		"ExecMainStatus", "NRestarts", "MemoryCurrent", "CPUUsageNSec", "ActiveEnterTimestamp", "Result")
 	psCols   = in(true, false, "pid", "ppid", "user", "uid", "rss", "vsz", "pcpu", "pmem", "etimes", "stat", "comm")
 	psSort   = in(true, true, "pid", "ppid", "user", "uid", "rss", "vsz", "pcpu", "pmem", "etimes", "stat", "comm")
 	dfCols   = in(true, false, "source", "fstype", "itotal", "iused", "iavail", "ipcent", "size", "used", "avail", "pcent", "file", "target")
@@ -213,7 +268,7 @@ func opts(shorts string, longs string, vals map[string]optv) map[string]optv {
 	return m
 }
 
-func posAny(rc readCtx, a string, _ bool) error { return rc.anyPath(a) }
+func posAny(rc readCtx, a string, _ bool) error { return resolved(a, rc.anyPath) }
 
 // posRead is a path whose content a read prints: written in the config, never an enum value's.
 func posRead(rc readCtx, a string, enum bool) error {
@@ -257,6 +312,17 @@ var readTools = map[string]toolSpec{
 			"-t": words, "--type": words, "--state": words, "-n": digits, "--lines": digits, "-p": propVal, "--property": propVal}),
 		verb: one("status", "show", "is-active", "is-failed", "is-enabled", "list-units", "list-timers"),
 		pos:  posUnit,
+		post: func(a []string) string {
+			if a[0] != "show" {
+				return ""
+			}
+			for _, x := range a[1:] {
+				if strings.HasPrefix(x, "--property") || (strings.HasPrefix(x, "-") && !strings.HasPrefix(x, "--") && strings.Contains(x, "p")) {
+					return ""
+				}
+			}
+			return "show names its properties (-p), from the fixed list: a bare show prints the whole manager, Environment included"
+		},
 	},
 	"btrfs": {btrfs: true},
 }
@@ -329,12 +395,56 @@ func parseArgs(sp toolSpec, rc readCtx, args []string, enum []bool) string {
 			if sp.pos == nil {
 				return fmt.Sprintf("argument %q: this command takes no positional argument in a read", a)
 			}
-			if err := sp.pos(rc, a, enum[i]); err != nil {
+			if err := sp.pos(rc, a, i < len(enum) && enum[i]); err != nil {
 				return err.Error()
 			}
 		}
 	}
+	if sp.post != nil {
+		return sp.post(args)
+	}
 	return ""
+}
+
+// RecheckRead is asked at run time, before each read, with the argv about to run: it resolves the command and every
+// path again and applies the directory, tool, option and path rules to what is on the disk now, so a link swapped
+// in since the config loaded is refused. It needs no enum information: a path a read prints is never an enum value.
+func (c *Config) RecheckRead(argv []string) error {
+	if len(argv) == 0 || !strings.HasPrefix(argv[0], "/") || filepath.Clean(argv[0]) != argv[0] {
+		return fmt.Errorf("argv[0]: a clean absolute path")
+	}
+	real, err := filepath.EvalSymlinks(argv[0])
+	if err != nil {
+		return fmt.Errorf("argv[0] %q: cannot be resolved: %w", argv[0], err)
+	}
+	if !inReadToolDir(real) {
+		return fmt.Errorf("argv[0] %q resolves to %q, outside the system directories", argv[0], real)
+	}
+	base := strings.ToLower(filepath.Base(real))
+	for _, n := range []string{filepath.Base(argv[0]), filepath.Base(real)} {
+		if why := forbiddenCommand(n); why != "" {
+			return fmt.Errorf("argv[0] %q is %s", argv[0], why)
+		}
+	}
+	tool, ok := readTools[base]
+	if !ok {
+		return fmt.Errorf("argv[0] %q resolves to %q, which is not a read tool", argv[0], real)
+	}
+	for _, x := range argv[1:] {
+		if why := forbiddenElement(x); why != "" {
+			return fmt.Errorf("argument %q: a read runs no %s", x, why)
+		}
+	}
+	why := ""
+	if tool.btrfs {
+		why = checkBtrfs(argv[1:])
+	} else {
+		why = parseArgs(tool, c.rc, argv[1:], nil)
+	}
+	if why != "" {
+		return fmt.Errorf("%s: %s", base, why)
+	}
+	return nil
 }
 
 // optBanned is btrfs's check: a long option, or one a GNU parser would expand to it, or a short one in a cluster.

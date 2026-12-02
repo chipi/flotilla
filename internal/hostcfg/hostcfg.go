@@ -127,7 +127,9 @@ type Config struct {
 	// The Slack connector (ADR-0006 §1, decided 4): only on the host flotillad names connector_host.
 	Slack *SlackConnector `json:"slack,omitempty"`
 
-	keys map[string]ed25519.PublicKey
+	keys  map[string]ed25519.PublicKey
+	agent AgentPaths // the running agent's own files (from its flags), which no read opens
+	rc    readCtx    // what a read's paths are checked against, set by validate
 }
 
 // SlackConnector is where the connector's credentials are (mode-600 files the agent's user reads) and
@@ -152,21 +154,34 @@ var (
 )
 
 // Load reads and validates a host's config; every problem is named.
-func Load(path string) (*Config, error) {
+func Load(path string) (*Config, error) { return LoadWith(path, AgentPaths{}) }
+
+// LoadWith loads the config with the agent's own paths, which no read may open.
+func LoadWith(path string, ap AgentPaths) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return Parse(raw)
+	return ParseWith(raw, ap)
 }
 
-func Parse(raw []byte) (*Config, error) {
+func Parse(raw []byte) (*Config, error) { return ParseWith(raw, AgentPaths{}) }
+
+// AgentPaths are where the running agent keeps its own files, from its flags: no read opens any of them.
+type AgentPaths struct {
+	State string // the state directory (the key, the certificate, the executions store)
+	Audit string // the audit log file
+	Key   string // the agent's key file
+}
+
+func ParseWith(raw []byte, ap AgentPaths) (*Config, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var c Config
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("host config: %w", err)
 	}
+	c.agent = ap
 	if err := c.validate(); err != nil {
 		return nil, fmt.Errorf("host config: %w", err)
 	}
@@ -226,9 +241,11 @@ func (c *Config) validate() error {
 		}
 	}
 	rc := readCtx{filesDir: c.ReadFilesDir}
+	rc.protected, rc.prefixes = c.agent.protected()
 	if sc := c.Slack; sc != nil {
-		rc.protected = []string{sc.BotTokenFile, sc.AppTokenFile}
+		rc.protected = append(rc.protected, withResolved([]string{sc.BotTokenFile, sc.AppTokenFile})...)
 	}
+	defer func() { c.rc = rc }()
 	if c.ReadFilesDir != "" {
 		if err := checkFilesDir(c.ReadFilesDir, rc.protected); err != nil {
 			errs = append(errs, err)

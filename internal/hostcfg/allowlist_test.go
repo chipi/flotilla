@@ -98,7 +98,7 @@ func TestReadToolAllowlist(t *testing.T) {
 		"tail":               {cmd("tail", "-n 20 /var/log/x"), `{}`},
 		"wc":                 {cmd("wc", "-l /var/log/x"), `{}`},
 		"systemctl status":   {cmd("systemctl", "status {x}"), enumOf(`["a.service", "b.service"]`)},
-		"systemctl verbs":    {cmd("systemctl", "{x} --no-pager"), enumOf(`["status", "show", "is-active", "is-failed", "is-enabled", "list-units", "list-timers"]`)},
+		"systemctl verbs":    {cmd("systemctl", "{x} --no-pager"), enumOf(`["status", "is-active", "is-failed", "is-enabled", "list-units", "list-timers"]`)},
 		"a verb's own value": {cmd("systemctl", "status {x}"), enumOf(`["status", "restart"]`)},
 		"journalctl":         {cmd("journalctl", "-u {x} -n 50 --no-pager"), enumOf(`["a.service"]`)},
 		"btrfs du":           {cmd("btrfs", "filesystem du -s /srv"), `{}`},
