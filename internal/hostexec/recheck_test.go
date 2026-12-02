@@ -27,9 +27,10 @@ func TestReadIsRecheckedBeforeItRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := hostcfg.ReadToolDirs
+	old, oldTrusted := hostcfg.ReadToolDirs, hostcfg.ReadPathTrusted
 	hostcfg.ReadToolDirs = append(append([]string(nil), old...), real)
-	t.Cleanup(func() { hostcfg.ReadToolDirs = old })
+	hostcfg.ReadPathTrusted = hostcfg.TrustForTest(oldTrusted, real)
+	t.Cleanup(func() { hostcfg.ReadToolDirs, hostcfg.ReadPathTrusted = old, oldTrusted })
 	argv, _ := json.Marshal([]string{bin, "-h"})
 	pub := base64.StdEncoding.EncodeToString(priv.Public().(ed25519.PublicKey))
 	c, err := hostcfg.Parse([]byte(`{"host": "host-01", "user": "_flotilla", "ceiling": "propose", "read_ceiling": "auto",

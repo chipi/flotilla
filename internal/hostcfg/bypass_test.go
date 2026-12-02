@@ -29,9 +29,10 @@ func registerDir(t *testing.T, dir string) {
 	if slices.Contains(ReadToolDirs, real) {
 		return
 	}
-	old := ReadToolDirs
+	old, oldTrusted := ReadToolDirs, ReadPathTrusted
 	ReadToolDirs = append(append([]string(nil), old...), real)
-	t.Cleanup(func() { ReadToolDirs = old })
+	ReadPathTrusted = TrustForTest(oldTrusted, real)
+	t.Cleanup(func() { ReadToolDirs, ReadPathTrusted = old, oldTrusted })
 }
 
 func readBy(t *testing.T, argv []string, params string) error {

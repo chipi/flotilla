@@ -354,8 +354,8 @@ func validRead(a Action, rc readCtx) error {
 		cmd := a.Argv[0]
 		if !strings.HasPrefix(cmd, "/") || filepath.Clean(cmd) != cmd {
 			bad("argv[0] %q: a clean absolute path", cmd)
-		} else if real, err := filepath.EvalSymlinks(cmd); err != nil {
-			bad("argv[0] %q: cannot be resolved on this host: %v", cmd, err)
+		} else if _, _, real, err := resolveReadTool(cmd); err != nil {
+			bad("%v", err)
 		} else {
 			// the name it is called and the name it is: a link to sudo is sudo
 			for _, n := range []string{filepath.Base(cmd), filepath.Base(real)} {
@@ -363,7 +363,7 @@ func validRead(a Action, rc readCtx) error {
 					bad("argv[0] %q: a read runs no command that is %s", cmd, why)
 				}
 			}
-			if err := checkReadArgv(a, real, rc); err != nil {
+			if err := checkReadArgv(a, rc); err != nil {
 				bad("%v", err)
 			}
 		}

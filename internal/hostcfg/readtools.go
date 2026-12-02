@@ -2,11 +2,12 @@ package hostcfg
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // What a read may run: the commands below, each with a positive list of the options it may take, and nothing else.
@@ -16,16 +17,108 @@ import (
 // matched whole: an abbreviation is not on the list, so it is refused. A short option may sit in a cluster (-tulnp),
 // each letter on the list, the last one taking the rest of the cluster or the next argument as its value.
 
-// ReadToolDirs are where a read's command may live, after its links are resolved: system directories an
-// unprivileged user cannot write. A test adds its own.
+// ReadToolDirs are where a read's command is written: system directories. The command may be a link (Debian's
+// gnu-prefixed coreutils, the uutils multi-call binary), so where it leads is checked by resolveReadTool. A test adds
+// its own directories.
 var ReadToolDirs = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
 
-func inReadToolDir(real string) bool {
-	dirs := ReadToolDirs
-	if runtime.GOOS == "darwin" {
-		dirs = append(append([]string(nil), dirs...), "/opt/homebrew/bin", "/usr/local/bin")
+// ReadPathTrusted says whether one resolved directory or file on a read command's way can be changed only by root.
+// A test replaces it for its own directories.
+var ReadPathTrusted = rootOnly
+
+// TrustForTest is ReadPathTrusted for a test that puts commands in dir: dir, what it holds and the directories
+// above it are trusted, and anything else is asked of next.
+func TrustForTest(next func(string) error, dir string) func(string) error {
+	return func(p string) error {
+		if p == dir || filepath.Dir(p) == dir || strings.HasPrefix(dir, p+"/") || p == "/" {
+			return nil
+		}
+		return next(p)
 	}
-	return slices.Contains(dirs, filepath.Dir(real))
+}
+
+func rootOnly(p string) error {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("no owner")
+	}
+	if st.Uid != 0 {
+		return fmt.Errorf("owned by uid %d", st.Uid)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("writable by group or others (%v)", fi.Mode().Perm())
+	}
+	return nil
+}
+
+// resolveTrusted resolves p one component at a time, following each link from the directory it sits in, and
+// requires every directory it passes and the file it ends at to be root's alone: a link anywhere on the way that
+// another user could swap is refused.
+func resolveTrusted(p string, hops *int) (string, error) {
+	cur := "/"
+	if err := ReadPathTrusted(cur); err != nil {
+		return "", fmt.Errorf("/: %v", err)
+	}
+	for _, part := range strings.Split(p, "/") {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, part)
+		fi, err := os.Lstat(next)
+		if err != nil {
+			return "", err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if *hops++; *hops > 40 {
+				return "", fmt.Errorf("%s: too many links", p)
+			}
+			t, err := os.Readlink(next)
+			if err != nil {
+				return "", err
+			}
+			if !filepath.IsAbs(t) {
+				t = filepath.Join(cur, t)
+			}
+			if next, err = resolveTrusted(t, hops); err != nil {
+				return "", err
+			}
+		} else if err := ReadPathTrusted(next); err != nil {
+			return "", fmt.Errorf("%s: %v", next, err)
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+// resolveReadTool names a read's tool by the command as written, which sits in a system directory, and requires
+// what it resolves to to be that tool, its gnu-prefixed name or the coreutils multi-call binary (which runs the
+// tool named by argv[0]), reached only through paths root alone can change.
+func resolveReadTool(cmd string) (string, toolSpec, string, error) {
+	if !slices.Contains(ReadToolDirs, filepath.Dir(cmd)) {
+		return "", toolSpec{}, "", fmt.Errorf("argv[0] %q: a read's command is written in /usr/bin, /bin, /usr/sbin or /sbin, outside the system directories otherwise", cmd)
+	}
+	name := strings.ToLower(filepath.Base(cmd))
+	tool, ok := readTools[name]
+	if !ok {
+		return "", toolSpec{}, "", fmt.Errorf("argv[0] %q: a read runs one of df, du, ls, stat, findmnt, lsblk, free, uptime, ps, ss, nvidia-smi, cat, head, tail, wc, systemctl, journalctl, btrfs", cmd)
+	}
+	hops := 0
+	real, err := resolveTrusted(cmd, &hops)
+	if err != nil {
+		return "", toolSpec{}, "", fmt.Errorf("argv[0] %q resolves through a path outside the system directories: %v", cmd, err)
+	}
+	if rb := strings.ToLower(filepath.Base(real)); rb != name && rb != "gnu"+name && rb != "coreutils" {
+		return "", toolSpec{}, "", fmt.Errorf("argv[0] %q resolves to %q, which is not %s", cmd, real, name)
+	}
+	return name, tool, real, nil
 }
 
 // readSafeRe is what a read's literal or enum value is made of: no space, quote, glob, separator or substitution.
@@ -413,22 +506,14 @@ func (c *Config) RecheckRead(argv []string) error {
 	if len(argv) == 0 || !strings.HasPrefix(argv[0], "/") || filepath.Clean(argv[0]) != argv[0] {
 		return fmt.Errorf("argv[0]: a clean absolute path")
 	}
-	real, err := filepath.EvalSymlinks(argv[0])
+	base, tool, real, err := resolveReadTool(argv[0])
 	if err != nil {
-		return fmt.Errorf("argv[0] %q: cannot be resolved: %w", argv[0], err)
+		return err
 	}
-	if !inReadToolDir(real) {
-		return fmt.Errorf("argv[0] %q resolves to %q, outside the system directories", argv[0], real)
-	}
-	base := strings.ToLower(filepath.Base(real))
 	for _, n := range []string{filepath.Base(argv[0]), filepath.Base(real)} {
 		if why := forbiddenCommand(n); why != "" {
 			return fmt.Errorf("argv[0] %q is %s", argv[0], why)
 		}
-	}
-	tool, ok := readTools[base]
-	if !ok {
-		return fmt.Errorf("argv[0] %q resolves to %q, which is not a read tool", argv[0], real)
 	}
 	for _, x := range argv[1:] {
 		if why := forbiddenElement(x); why != "" {
@@ -486,15 +571,11 @@ func checkBtrfs(a []string) string {
 const maxCombos = 4096
 
 // checkReadArgv applies the tool's rules to every argv the action can run: each enum value in the position it
-// fills. real is the resolved path of argv[0].
-func checkReadArgv(a Action, real string, rc readCtx) error {
-	if !inReadToolDir(real) {
-		return fmt.Errorf("argv[0] %q: a read's command lives in /usr/bin, /bin, /usr/sbin or /sbin", real)
-	}
-	base := strings.ToLower(filepath.Base(real))
-	tool, ok := readTools[base]
-	if !ok {
-		return fmt.Errorf("argv[0] %q: a read runs one of df, du, ls, stat, findmnt, lsblk, free, uptime, ps, ss, nvidia-smi, cat, head, tail, wc, systemctl, journalctl, btrfs", base)
+// fills.
+func checkReadArgv(a Action, rc readCtx) error {
+	base, tool, _, err := resolveReadTool(a.Argv[0])
+	if err != nil {
+		return err
 	}
 	var slots []int
 	n := 1

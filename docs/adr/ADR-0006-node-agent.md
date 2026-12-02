@@ -265,14 +265,15 @@ every write; this adds a class beside them.
 today) or `read`. A read is an exact argv like any other, with these refusals **at config load**:
 
 - **an explicit allowlist of read tools and of each tool's options, in code, not a denylist.** The
-  command is an absolute path that is already clean and is resolved through its symlinks, the
-  resolved path lives in `/usr/bin`, `/bin`, `/usr/sbin` or `/sbin` (and, on macOS only,
-  `/opt/homebrew/bin` or `/usr/local/bin`: those two are writable by an admin, so the agent's user
-  must not be one, which the group check below enforces), and the resolved, lowercased basename
-  must be one of
-  the tools below, called as the table says. An option not in the table is refused, whatever it
-  does; a long option is matched whole, so an abbreviation is refused, and a short option may sit in
-  a cluster of listed letters. Everything else is
+  command is an absolute path that is already clean and written in `/usr/bin`, `/bin`, `/usr/sbin`
+  or `/sbin`, and its lowercased basename must be one of the tools below, called as the table
+  says. It may be a link, because hosts ship coreutils that way (Debian's `gnudf`, the uutils
+  multi-call binary): it is resolved one component at a time, every directory on the way and the
+  file it ends at must be owned by root and not writable by group or others, and the file's name
+  must be the tool's, its `gnu`-prefixed name or `coreutils`. Homebrew's directories are not
+  allowed: an admin, not only root, can write them. An option not in the table is refused,
+  whatever it does; a long option is matched whole, so an abbreviation is refused, and a short
+  option may sit in a cluster of listed letters. Everything else is
   refused for a read, including `timeout`, `nice`, `nohup`, `stdbuf`, `flock`, `sort`, `sed` and
   `tee`, which run another command or write a file. The base name of every argument and every enum
   value is also checked: none is a shell, an interpreter (`python*`, `perl*`, `ruby*`, `node*`,
