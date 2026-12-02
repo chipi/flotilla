@@ -103,17 +103,27 @@ recorded on the run.
 **T2. Safe to repeat.** It skips what is already done (`--skip-existing` or its equivalent), so a
 re-run processes only what failed or never ran.
 
-**T3. Refuses cleanly.** 409, with the reason, when a run is active, when the capability is not
-`ready` (H5), or when a window the system declares (a quiet window, a cost cap) forbids it.
+**T3. Refuses cleanly.** 409, with the reason, when a run is active or queued, when the capability
+is not `ready` (H5), or when a window the system declares (a quiet window, a cost cap) forbids it.
+A system whose trigger queues for its other callers may make the refusal opt-in per request (a
+flag such as `if_idle`); flotilla always sends it, and a re-run is never queued behind a run nobody
+decided it should follow.
 
 **T4. Returns a run id**, and the run's events and index carry it, with `trigger: on_demand`.
 
 **T5. A run's outcome is readable by id:** status, episodes processed, failed (with their stage and
 error type), skipped.
 
+## Deviations agreed with a producer
+
+- **A batch pipeline's dependency checks** may run at most every 5 minutes and once before a run,
+  not H2's 30 s, when a live check costs a model request. flotilla reads every 10 minutes and
+  needs N readings in a row, so a fresher answer would not change a decision.
+
 ## flotilla's side (built 2026-11-28, step 1)
 
-What is built, all at record, none deployed:
+What is built, all at record, deployed on the installation as `sha-e6c5193` (2026-12-02) with no
+health source configured yet:
 
 - `ops/health.py`, the reader: the route is a source NAME (`url_source`; its URL is `SOURCE_<NAME>`
   in the worker's environment, host config `ROUTINE_SOURCE_<NAME>`), read through the egress proxy
