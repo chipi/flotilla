@@ -264,26 +264,49 @@ every write; this adds a class beside them.
 **The class.** Each action in a host's config has a `class`: `write` (the default, and every action
 today) or `read`. A read is an exact argv like any other, with these refusals **at config load**:
 
-- **an explicit allowlist of read tools, in code, not a denylist of names.** The command is an
-  absolute path that is already clean and is resolved through its symlinks, and the resolved,
-  lowercased basename must be one of the tools below, called as the table says. Everything else is
+- **an explicit allowlist of read tools and of each tool's options, in code, not a denylist.** The
+  command is an absolute path that is already clean and is resolved through its symlinks, the
+  resolved path lives in `/usr/bin`, `/bin`, `/usr/sbin` or `/sbin` (and, on macOS only,
+  `/opt/homebrew/bin` or `/usr/local/bin`), and the resolved, lowercased basename must be one of
+  the tools below, called as the table says. An option not in the table is refused, whatever it
+  does; a long option is matched whole, so an abbreviation is refused, and a short option may sit in
+  a cluster of listed letters. Everything else is
   refused for a read, including `timeout`, `nice`, `nohup`, `stdbuf`, `flock`, `sort`, `sed` and
   `tee`, which run another command or write a file. The base name of every argument and every enum
   value is also checked: none is a shell, an interpreter (`python*`, `perl*`, `ruby*`, `node*`,
   `php*`, `lua*`), `env`, `xargs`, `find`, a launcher (`nsenter`, `systemd-run`, `machinectl`,
   `chroot`, `setpriv`, `gosu`, `ssh`, `busybox`, `toybox`), an escalator (`sudo`, `sudo-rs`, `doas`,
   `su`, `pkexec`, `runuser`, `run0`) or an engine. A path that does not resolve is refused. No
-  element is `-c`, `-exec`, `--exec`, `-execdir` or `-ok`, and every literal is made of plain
-  characters. Each enum value is checked in the position it fills, so a value cannot become a verb
-  or an option the table refuses. A read never gets more reach than the agent's own user has.
+  element is `-exec`, `--exec`, `-execdir` or `-ok`, and every literal is made of letters, digits
+  and `. _ / @ % + = , -`. Each enum value is checked in the position it fills, so a value cannot
+  become a verb or an option the table refuses. A read never gets more reach than the agent's own
+  user has.
 
   | Tool | May be called with |
   | --- | --- |
-  | `df`, `du`, `ls`, `stat`, `findmnt`, `lsblk`, `free`, `uptime`, `ps`, `ss`, `nvidia-smi`, `cat`, `wc` | any plain arguments |
-  | `head`, `tail` | any plain arguments, never `-f`, `-F` or `--follow` (nor an abbreviation, nor in a cluster) |
-  | `systemctl` | first argument `status`, `show`, `is-active`, `is-failed`, `is-enabled`, `list-units` or `list-timers`; never `-H`, `-M`, `--host`, `--machine` |
-  | `journalctl` | never `--vacuum*`, `--rotate`, `--flush`, `--sync`, `--relinquish-var`, `--smart-relinquish-var`, `--setup-keys`, `--update-catalog`, `-f`, `--follow`, `-M`, `--machine` |
+  | `df` | `-h -H -k -m -T -a -l -i -P`, `-x`/`-t` fstype, `-B` size, `--output` with fixed columns; paths |
+  | `du` | `-h -s -x -a -c -k -m -b`, `-d N` or `--max-depth N`; paths; never `--files0-from` |
+  | `ls`, `stat` | `-l -a -A -h -d -t -r -S -1 -i -s -R`; `-L -f -t`; paths |
+  | `findmnt`, `lsblk` | `-l -n -D -J -r`, `-t`, `-o` with fixed columns; `-f -a -b -d -p`; paths |
+  | `free`, `uptime` | `-h -m -g -k -b -t -w -l`; `-p -s` |
+  | `ps` | `-e`, `-o` with columns from `pid ppid user uid rss vsz pcpu pmem etimes stat comm`, `--sort` on those, `--no-headers`; never `args`, `cmd`, `command`, `environ`, `e` or BSD-style options |
+  | `ss` | `-t -u -l -n -p -H -s -a -4 -6` only; never `-K`, `-D`, `--kill`, `--diag` or a filter |
+  | `nvidia-smi` | `-q`, `-L`, `-i`, `--query-gpu`, `--query-compute-apps`, `--format`; never a reset or a setting |
+  | `cat`, `head`, `tail`, `wc` | `head` and `tail` take `-n N` and `-c N` only; `wc` takes `-l -w -c -m -L`; literal paths from the file list below, never an enum value, never `-f` or `--follow` |
+  | `systemctl` | first argument `status`, `show`, `is-active`, `is-failed`, `is-enabled`, `list-units` or `list-timers`; then `--no-pager --plain --all --full -t --state -n -p` and unit names; never `--root`, `--user`, `-H`, `-M` |
+  | `journalctl` | `-u -n --since --until -p -o` (formats `short`, `short-iso`, `json`, `cat`) `--no-pager -b -k --list-boots --disk-usage`; never `--file`, `--root`, `--directory`, `--cursor-file`, `--vacuum*`, `--rotate`, `--flush`, `--sync`, `-f` |
   | `btrfs` | `filesystem` `du`, `df`, `usage` or `show`; `subvolume` `list` or `show`; `qgroup show`; `device stats` without `-z` or `--reset` |
+
+  **Paths.** A path a read prints (`cat`, `head`, `tail`, `wc`) is a literal in the config, clean,
+  with no `..`, and is under `/var/log/`, `/proc/pressure/`, `/proc/sys/fs/` or `/sys/fs/btrfs/`, is
+  one of `/proc/meminfo`, `/proc/loadavg` or `/proc/mounts`, or is under the config's
+  `read_files_dir` (files a root-owned timer writes; never under `/etc`, `/root`, `/home`, `/proc`,
+  `/sys`, `/dev`, `/var/db` or `/var/log`, and never holding a Slack token file). No path is
+  `/proc/<pid>/`, `/proc/self/` or the agent's own state (any path naming `flotilla-host`), or a
+  Slack token file, and a link under `/var/log` or `read_files_dir` that resolves elsewhere is
+  checked again at its target. The paths of `du`, `ls`, `stat`, `df`, `findmnt` and `lsblk` get the
+  same `/proc`, agent-state and token refusals but no prefix list: they print sizes and names, not
+  content.
 
 - no container engine: no `docker`, `podman`, `nerdctl`, `ctr`, `crictl`, and no argument naming an
   engine's socket (`docker.sock`, `containerd.sock`, `podman.sock`, `crio.sock`), in any case. An

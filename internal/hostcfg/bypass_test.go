@@ -4,17 +4,34 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
 // bin is an executable file called name in dir, standing in for a command a host might list.
 func bin(t *testing.T, dir, name string) string {
 	t.Helper()
+	registerDir(t, dir)
 	p := filepath.Join(dir, name)
 	if err := os.WriteFile(p, []byte("#!/bin/true\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// registerDir lets the commands a test puts in dir count as living in a system directory.
+func registerDir(t *testing.T, dir string) {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(ReadToolDirs, real) {
+		return
+	}
+	old := ReadToolDirs
+	ReadToolDirs = append(append([]string(nil), old...), real)
+	t.Cleanup(func() { ReadToolDirs = old })
 }
 
 func readBy(t *testing.T, argv []string, params string) error {
@@ -66,7 +83,7 @@ func TestReadBypassesRefused(t *testing.T) {
 		}
 	}
 	// the same shape, harmless, is accepted: the refusals above are for their reasons
-	if err := readBy(t, []string{bin(t, d, "df"), "-sh", "{x}"}, enum(`["/var", "/srv"]`)); err != nil {
+	if err := readBy(t, []string{bin(t, d, "du"), "-sh", "{x}"}, enum(`["/var", "/srv"]`)); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -90,7 +90,7 @@ func TestReadToolAllowlist(t *testing.T) {
 		"lsblk":              {cmd("lsblk", "-f"), `{}`},
 		"free":               {cmd("free", "-m"), `{}`},
 		"uptime":             {cmd("uptime", ""), `{}`},
-		"ps":                 {cmd("ps", "aux"), `{}`},
+		"ps":                 {cmd("ps", "-e -o pid,comm"), `{}`},
 		"ss":                 {cmd("ss", "-ltn"), `{}`},
 		"nvidia-smi":         {cmd("nvidia-smi", ""), `{}`},
 		"cat":                {cmd("cat", "/proc/meminfo"), `{}`},

@@ -118,7 +118,10 @@ type Config struct {
 	Ceiling     string `json:"ceiling"`                // the highest autonomy this host accepts
 	ReadCeiling string `json:"read_ceiling,omitempty"` // auto: this host runs its reads; off (also when absent): it runs none
 	// ReadsPerHour caps every read of the host together, whatever each action's own limit (default DefaultReadsPerHour).
-	ReadsPerHour int               `json:"reads_per_hour,omitempty"`
+	ReadsPerHour int `json:"reads_per_hour,omitempty"`
+	// ReadFilesDir is a directory of files a root-owned timer writes for reads to print (an engine's usage, say): the one
+	// place beside /var/log and a few /proc and /sys files that cat, head, tail and wc may open.
+	ReadFilesDir string            `json:"read_files_dir,omitempty"`
 	SigningKeys  map[string]string `json:"signing_keys"` // key id -> base64 Ed25519 public key (two during a rotation)
 	Actions      map[string]Action `json:"actions"`
 	// The Slack connector (ADR-0006 §1, decided 4): only on the host flotillad names connector_host.
@@ -222,12 +225,22 @@ func (c *Config) validate() error {
 			bad("slack: channel %q: a channel id such as C0123456789", sc.Channel)
 		}
 	}
+	rc := readCtx{filesDir: c.ReadFilesDir}
+	if sc := c.Slack; sc != nil {
+		rc.protected = []string{sc.BotTokenFile, sc.AppTokenFile}
+	}
+	if c.ReadFilesDir != "" {
+		if err := checkFilesDir(c.ReadFilesDir, rc.protected); err != nil {
+			errs = append(errs, err)
+			rc.filesDir = ""
+		}
+	}
 	for name, a := range c.Actions {
 		if a.Class == "" {
 			a.Class = ClassWrite
 			c.Actions[name] = a
 		}
-		if err := validAction(name, a); err != nil {
+		if err := validAction(name, a, rc); err != nil {
 			errs = append(errs, fmt.Errorf("action %s: %w", name, err))
 		}
 	}
@@ -253,7 +266,7 @@ var (
 	// interpreters, by name prefix (python3.12, perl5.38)
 	interpreters = []string{"python", "perl", "ruby", "node", "php", "lua"}
 	sockets      = []string{"docker.sock", "containerd.sock", "podman.sock", "crio.sock"}
-	badFlags     = set("-c", "-exec", "--exec", "-execdir", "-ok")
+	badFlags     = set("-exec", "--exec", "-execdir", "-ok")
 	wordRe       = regexp.MustCompile(`[A-Za-z0-9_./-]+`)
 )
 
@@ -307,7 +320,7 @@ func forbiddenCommand(base string) string {
 // MaxReadTimeout bounds a read's timeout: flotillad's caller waits for it.
 const MaxReadTimeout = time.Minute
 
-func validRead(a Action) error {
+func validRead(a Action, rc readCtx) error {
 	var errs []error
 	bad := func(f string, x ...any) { errs = append(errs, fmt.Errorf(f, x...)) }
 	if a.Privileged() {
@@ -326,7 +339,7 @@ func validRead(a Action) error {
 					bad("argv[0] %q: a read runs no command that is %s", cmd, why)
 				}
 			}
-			if err := checkReadArgv(a, real); err != nil {
+			if err := checkReadArgv(a, real, rc); err != nil {
 				bad("%v", err)
 			}
 		}
@@ -335,8 +348,8 @@ func validRead(a Action) error {
 		if placeRe.MatchString(el) {
 			continue // a parameter: its values are checked below
 		}
-		if !safeRe.MatchString(el) {
-			bad("argv[%d] %q: a read's literal holds only letters, digits and . _ / @ %% + -", i, el)
+		if !readSafeRe.MatchString(el) {
+			bad("argv[%d] %q: a read's literal holds only letters, digits and . _ / @ %% + = , -", i, el)
 		}
 		if badFlags[strings.ToLower(el)] {
 			bad("argv[%d] %q: a read runs no option that executes another command", i, el)
@@ -354,8 +367,8 @@ func validRead(a Action) error {
 			switch {
 			case strings.HasPrefix(v, "-"):
 				bad("parameter %s value %q: a read's value is never an option", pname, v)
-			case !safeRe.MatchString(v):
-				bad("parameter %s value %q: letters, digits and . _ / @ %% + - only", pname, v)
+			case !readSafeRe.MatchString(v):
+				bad("parameter %s value %q: letters, digits and . _ / @ %% + = , - only", pname, v)
 			case badFlags[strings.ToLower(v)]:
 				bad("parameter %s value %q: no option that executes another command", pname, v)
 			}
@@ -370,12 +383,12 @@ func validRead(a Action) error {
 	return errors.Join(errs...)
 }
 
-func validAction(name string, a Action) error {
+func validAction(name string, a Action, rc readCtx) error {
 	var errs []error
 	bad := func(f string, x ...any) { errs = append(errs, fmt.Errorf(f, x...)) }
 	switch a.Class {
 	case ClassRead:
-		if err := validRead(a); err != nil {
+		if err := validRead(a, rc); err != nil {
 			errs = append(errs, err)
 		}
 	case ClassWrite:
@@ -435,7 +448,7 @@ func validAction(name string, a Action) error {
 				bad("parameter %s: an enum needs values", pname)
 			}
 			for _, v := range p.Values {
-				if !safeRe.MatchString(v) {
+				if !safeRe.MatchString(v) && !(a.Class == ClassRead && readSafeRe.MatchString(v)) {
 					bad("parameter %s value %q: no wildcard, separator, space or quote", pname, v)
 				}
 			}

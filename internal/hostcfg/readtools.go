@@ -4,88 +4,34 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 )
 
-// What a read may run: the commands below, each with the arguments it may take, and nothing else. A name denylist
-// loses to the next launcher or writer nobody listed (timeout, nice, sort -o, sed w); a list of what a read may be
-// does not. The rules are checked on the argv with each enum value in the position it fills.
-//
-// An option is refused by its name, by any unambiguous GNU abbreviation of it (--fo for --follow) and, for a
-// short option, inside a cluster (-fn5).
-type readTool struct {
-	args        func(args []string) string // why these arguments are refused, or ""
-	longBanned  []string
-	shortBanned string
+// What a read may run: the commands below, each with a positive list of the options it may take, and nothing else.
+// A name denylist loses to the next launcher or writer nobody listed (timeout, nice, sort -o, sed w), and a ban list
+// of options loses to the next option (ss -K, nvidia-smi -r, journalctl --cursor-file); a list of what a read may
+// be does not. The rules are checked on the argv with each enum value in the position it fills. Long options are
+// matched whole: an abbreviation is not on the list, so it is refused. A short option may sit in a cluster (-tulnp),
+// each letter on the list, the last one taking the rest of the cluster or the next argument as its value.
+
+// ReadToolDirs are where a read's command may live, after its links are resolved: system directories an
+// unprivileged user cannot write. A test adds its own.
+var ReadToolDirs = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
+
+func inReadToolDir(real string) bool {
+	dirs := ReadToolDirs
+	if runtime.GOOS == "darwin" {
+		dirs = append(append([]string(nil), dirs...), "/opt/homebrew/bin", "/usr/local/bin")
+	}
+	return slices.Contains(dirs, filepath.Dir(real))
 }
 
-var (
-	interpRe = regexp.MustCompile(`^(python|perl|ruby|node|php|lua)[0-9.]*$`)
+// readSafeRe is what a read's literal or enum value is made of: no space, quote, glob, separator or substitution.
+var readSafeRe = regexp.MustCompile(`^[A-Za-z0-9._/@%+=,-]+$`)
 
-	noFollow = readTool{longBanned: []string{"--follow"}, shortBanned: "fF"}
-
-	readTools = map[string]readTool{
-		"df": {}, "du": {}, "ls": {}, "stat": {}, "findmnt": {}, "lsblk": {}, "free": {}, "uptime": {}, "ps": {}, "ss": {},
-		"nvidia-smi": {}, "cat": {}, "wc": {},
-		"head": noFollow,
-		"tail": noFollow,
-		"systemctl": {
-			args: func(a []string) string {
-				if len(a) == 0 || !set("status", "show", "is-active", "is-failed", "is-enabled", "list-units", "list-timers")[a[0]] {
-					return "its first argument is one of status, show, is-active, is-failed, is-enabled, list-units, list-timers"
-				}
-				return ""
-			},
-			// -H and -M run the query on another host or machine
-			longBanned: []string{"--host", "--machine"}, shortBanned: "HM",
-		},
-		"journalctl": {
-			longBanned: []string{"--vacuum-size", "--vacuum-time", "--vacuum-files", "--rotate", "--flush", "--sync", "--relinquish-var",
-				"--smart-relinquish-var", "--setup-keys", "--update-catalog", "--follow", "--machine"},
-			shortBanned: "fM",
-		},
-		"btrfs": {
-			args: func(a []string) string {
-				if len(a) < 2 {
-					return "it takes a group and a verb"
-				}
-				ok := map[string]bool{"filesystem du": true, "filesystem df": true, "filesystem usage": true, "filesystem show": true,
-					"subvolume list": true, "subvolume show": true, "qgroup show": true, "device stats": true}
-				if !ok[a[0]+" "+a[1]] {
-					return "its group and verb are one of filesystem du|df|usage|show, subvolume list|show, qgroup show, device stats"
-				}
-				if a[0] == "device" {
-					for _, x := range a[2:] {
-						if optBanned(x, []string{"--reset"}, "z") {
-							return "device stats never resets"
-						}
-					}
-				}
-				return ""
-			},
-		},
-	}
-)
-
-// optBanned reports whether arg is one of the long options, an abbreviation GNU option parsing would resolve to
-// one of them (three characters or more), a "--vacuum*" option, or a short option clusters hold one of shorts.
-func optBanned(arg string, long []string, shorts string) bool {
-	switch {
-	case strings.HasPrefix(arg, "--"):
-		name, _, _ := strings.Cut(arg, "=")
-		if strings.HasPrefix(name, "--vacuum") && len(name) > 2 {
-			return true
-		}
-		for _, b := range long {
-			if name == b || (len(name) >= 3 && strings.HasPrefix(b, name)) {
-				return true
-			}
-		}
-	case strings.HasPrefix(arg, "-") && len(arg) > 1:
-		return strings.ContainsAny(arg[1:], shorts)
-	}
-	return false
-}
+var interpRe = regexp.MustCompile(`^(python|perl|ruby|node|php|lua)[0-9.]*$`)
 
 // forbiddenElement is the name check on one argv element or enum value, by its base name.
 func forbiddenElement(el string) string {
@@ -103,18 +49,343 @@ func forbiddenElement(el string) string {
 	return ""
 }
 
+// readCtx is what a read's paths are checked against: the config's own read_files_dir, and the files it holds
+// secret (the Slack tokens).
+type readCtx struct {
+	filesDir  string
+	protected []string
+}
+
+var (
+	readPrefixes = []string{"/var/log/", "/proc/pressure/", "/proc/sys/fs/", "/sys/fs/btrfs/"}
+	readFiles    = []string{"/proc/meminfo", "/proc/loadavg", "/proc/mounts"}
+	procPidRe    = regexp.MustCompile(`^/proc/([0-9]+|self|thread-self)(/|$)`)
+)
+
+// anyPath checks a path a read names without opening it for content (du, ls, stat, df): clean and absolute, no
+// other process's /proc entry, nothing of the agent's own, no protected file.
+func (rc readCtx) anyPath(p string) error {
+	switch {
+	case p == "" || !strings.HasPrefix(p, "/") || filepath.Clean(p) != p || strings.Contains(p, ".."):
+		return fmt.Errorf("path %q: absolute and clean, with no ..", p)
+	case !readSafeRe.MatchString(p):
+		return fmt.Errorf("path %q: plain characters only", p)
+	case procPidRe.MatchString(p):
+		return fmt.Errorf("path %q: another process's /proc entry", p)
+	case strings.Contains(strings.ToLower(p), "flotilla-host"):
+		return fmt.Errorf("path %q: the agent's own state", p)
+	}
+	for _, s := range rc.protected {
+		if p == s || strings.HasPrefix(p, s+"/") {
+			return fmt.Errorf("path %q: a protected file", p)
+		}
+	}
+	return nil
+}
+
+// readPath checks a path whose content a read prints (cat, head, tail, wc): anyPath, and one of the fixed places or
+// the config's read_files_dir. A link that resolves is checked again at what it points to.
+func (rc readCtx) readPath(p string) error {
+	if err := rc.lexical(p); err != nil {
+		return err
+	}
+	if runtime.GOOS == "linux" && !strings.HasPrefix(p, "/proc/") && !strings.HasPrefix(p, "/sys/") {
+		if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
+			if err := rc.lexical(real); err != nil {
+				return fmt.Errorf("path %q resolves to %q: %w", p, real, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (rc readCtx) lexical(p string) error {
+	if err := rc.anyPath(p); err != nil {
+		return err
+	}
+	if slices.Contains(readFiles, p) {
+		return nil
+	}
+	prefixes := readPrefixes
+	if rc.filesDir != "" {
+		prefixes = append(append([]string(nil), prefixes...), rc.filesDir+"/")
+	}
+	for _, pre := range prefixes {
+		if strings.HasPrefix(p, pre) && len(p) > len(pre) {
+			return nil
+		}
+	}
+	return fmt.Errorf("path %q: a read opens /var/log/, /proc/meminfo, /proc/loadavg, /proc/mounts, /proc/pressure/, /proc/sys/fs/, /sys/fs/btrfs/ or the config's read_files_dir", p)
+}
+
+// checkFilesDir is the config's read_files_dir: a directory a root-owned timer writes, never a system or secret one.
+func checkFilesDir(dir string, protected []string) error {
+	if _, err := PathArg(dir); err != nil || filepath.Clean(dir) != dir || strings.Count(dir, "/") < 2 {
+		return fmt.Errorf("read_files_dir %q: a clean absolute path of two or more parts", dir)
+	}
+	for _, bad := range []string{"/etc", "/root", "/home", "/proc", "/sys", "/dev", "/boot", "/usr", "/bin", "/sbin", "/lib", "/var/db", "/var/log"} {
+		if dir == bad || strings.HasPrefix(dir, bad+"/") {
+			return fmt.Errorf("read_files_dir %q: not under %s", dir, bad)
+		}
+	}
+	if strings.Contains(strings.ToLower(dir), "flotilla-host") {
+		return fmt.Errorf("read_files_dir %q: not the agent's own state", dir)
+	}
+	for _, s := range protected {
+		if s == dir || strings.HasPrefix(s, dir+"/") || strings.HasPrefix(dir, s+"/") {
+			return fmt.Errorf("read_files_dir %q holds a protected file (%s)", dir, s)
+		}
+	}
+	return nil
+}
+
+// optv checks an option's value; nil in an option table means a flag with none.
+type optv func(string) bool
+
+type toolSpec struct {
+	opts  map[string]optv
+	verb  func(string) bool                           // the first argument, when the tool has one
+	pos   func(rc readCtx, a string, enum bool) error // a positional argument; nil refuses any
+	btrfs bool                                        // checked by checkBtrfs instead
+}
+
+func re(expr string) optv {
+	r := regexp.MustCompile(expr)
+	return func(s string) bool { return len(s) <= 200 && r.MatchString(s) }
+}
+
+// in is a comma list whose every part is in the set (case folded when fold is set), with an optional sign.
+func in(fold, signed bool, names ...string) optv {
+	m := set(names...)
+	return func(s string) bool {
+		if s == "" || len(s) > 200 {
+			return false
+		}
+		for _, p := range strings.Split(s, ",") {
+			if fold {
+				p = strings.ToLower(p)
+			}
+			if signed {
+				p = strings.TrimLeft(p, "+-")
+			}
+			if !m[p] {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+func one(names ...string) optv { m := set(names...); return func(s string) bool { return m[s] } }
+
+var (
+	digits   = re(`^[0-9]{1,9}$`)
+	word     = re(`^[A-Za-z0-9._:-]{1,64}$`)
+	words    = re(`^[A-Za-z0-9._,-]{1,100}$`)
+	sizeVal  = re(`^[0-9]{0,6}[KMGT]?$|^[0-9]{1,6}$`)
+	whenVal  = re(`^[A-Za-z0-9:._+-]{1,40}$`)
+	prioVal  = re(`^(emerg|alert|crit|err|warning|notice|info|debug|[0-7])(\.\.(emerg|alert|crit|err|warning|notice|info|debug|[0-7]))?$`)
+	nvQuery  = re(`^[a-z][a-z0-9_.]*(,[a-z][a-z0-9_.]*)*$`)
+	nvID     = re(`^[A-Za-z0-9,-]{1,100}$`)
+	unitVal  = re(`^[A-Za-z0-9@._:-]{1,100}$`)
+	propVal  = re(`^[A-Za-z]+(,[A-Za-z]+)*$`)
+	psCols   = in(true, false, "pid", "ppid", "user", "uid", "rss", "vsz", "pcpu", "pmem", "etimes", "stat", "comm")
+	psSort   = in(true, true, "pid", "ppid", "user", "uid", "rss", "vsz", "pcpu", "pmem", "etimes", "stat", "comm")
+	dfCols   = in(true, false, "source", "fstype", "itotal", "iused", "iavail", "ipcent", "size", "used", "avail", "pcent", "file", "target")
+	mntCols  = in(true, false, "target", "source", "fstype", "options", "size", "used", "avail", "use%", "fsroot", "label", "uuid")
+	blkCols  = in(true, false, "name", "size", "type", "mountpoint", "fstype", "fsused", "fsavail", "fsuse%", "label", "uuid", "model", "rota", "path", "ro")
+	nvFormat = in(true, false, "csv", "noheader", "nounits")
+	jFormat  = one("short", "short-iso", "json", "cat")
+)
+
+// opts builds an option table: short flags, long flags, and options with a value (keyed with their dashes).
+func opts(shorts string, longs string, vals map[string]optv) map[string]optv {
+	m := map[string]optv{}
+	for _, c := range shorts {
+		m["-"+string(c)] = nil
+	}
+	for _, l := range strings.Fields(longs) {
+		m["--"+l] = nil
+	}
+	for k, v := range vals {
+		m[k] = v
+	}
+	return m
+}
+
+func posAny(rc readCtx, a string, _ bool) error { return rc.anyPath(a) }
+
+// posRead is a path whose content a read prints: written in the config, never an enum value's.
+func posRead(rc readCtx, a string, enum bool) error {
+	if enum {
+		return fmt.Errorf("path %q: a file a read prints is written in the config, not an enum value", a)
+	}
+	return rc.readPath(a)
+}
+
+func posUnit(_ readCtx, a string, _ bool) error {
+	if !unitVal(a) {
+		return fmt.Errorf("unit %q: a unit name", a)
+	}
+	return nil
+}
+
+var readTools = map[string]toolSpec{
+	"df": {opts: opts("hHkmTailP", "human-readable si total all local inodes print-type", map[string]optv{
+		"-x": word, "-t": word, "--exclude-type": word, "--type": word, "-B": sizeVal, "--block-size": sizeVal, "--output": dfCols}), pos: posAny},
+	"du": {opts: opts("hsxackmb", "human-readable summarize one-file-system all total apparent-size", map[string]optv{
+		"-d": digits, "--max-depth": digits}), pos: posAny},
+	"ls":      {opts: opts("laAhdtrS1isR", "all almost-all human-readable directory reverse", nil), pos: posAny},
+	"stat":    {opts: opts("Lft", "dereference file-system terse", nil), pos: posAny},
+	"findmnt": {opts: opts("lnDJr", "list noheadings df json raw", map[string]optv{"-t": words, "--types": words, "-o": mntCols, "--output": mntCols}), pos: posAny},
+	"lsblk": {opts: opts("fabdlnpJr", "fs all bytes nodeps list noheadings paths json raw", map[string]optv{
+		"-o": blkCols, "--output": blkCols}), pos: posAny},
+	"free":       {opts: opts("hmgkbtwl", "human si mega giga kilo bytes total wide lohi", nil)},
+	"uptime":     {opts: opts("ps", "pretty since", nil)},
+	"ps":         {opts: opts("e", "no-headers", map[string]optv{"-o": psCols, "--sort": psSort})},
+	"ss":         {opts: opts("tulnpHsa46", "", nil)},
+	"nvidia-smi": {opts: opts("qL", "", map[string]optv{"-i": nvID, "--query-gpu": nvQuery, "--query-compute-apps": nvQuery, "--format": nvFormat})},
+	"cat":        {opts: opts("", "", nil), pos: posRead},
+	"wc":         {opts: opts("lwcmL", "lines words bytes chars max-line-length", nil), pos: posRead},
+	"head":       {opts: opts("", "", map[string]optv{"-n": digits, "-c": digits, "--lines": digits, "--bytes": digits}), pos: posRead},
+	"tail":       {opts: opts("", "", map[string]optv{"-n": digits, "-c": digits, "--lines": digits, "--bytes": digits}), pos: posRead},
+	"journalctl": {opts: opts("bk", "no-pager list-boots disk-usage", map[string]optv{
+		"-u": unitVal, "--unit": unitVal, "-n": digits, "--lines": digits, "--since": whenVal, "--until": whenVal,
+		"-p": prioVal, "--priority": prioVal, "-o": jFormat, "--output": jFormat})},
+	"systemctl": {
+		opts: opts("al", "no-pager plain all full no-legend", map[string]optv{
+			"-t": words, "--type": words, "--state": words, "-n": digits, "--lines": digits, "-p": propVal, "--property": propVal}),
+		verb: one("status", "show", "is-active", "is-failed", "is-enabled", "list-units", "list-timers"),
+		pos:  posUnit,
+	},
+	"btrfs": {btrfs: true},
+}
+
+// parseArgs checks args against one tool's option table, returning why they are refused or "".
+func parseArgs(sp toolSpec, rc readCtx, args []string, enum []bool) string {
+	i := 0
+	if sp.verb != nil {
+		if len(args) == 0 || strings.HasPrefix(args[0], "-") || !sp.verb(args[0]) {
+			return "its first argument is one of the query verbs (status, show, is-active, is-failed, is-enabled, list-units, list-timers)"
+		}
+		i = 1
+	}
+	need := func(name string) (string, bool) {
+		i++
+		if i >= len(args) {
+			return "", false
+		}
+		return args[i], true
+	}
+	for ; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-" || a == "--":
+			return fmt.Sprintf("argument %q is not a read's", a)
+		case strings.HasPrefix(a, "--"):
+			name, val, has := strings.Cut(a, "=")
+			v, ok := sp.opts[name]
+			if !ok {
+				return fmt.Sprintf("option %s is not one a read may use", name)
+			}
+			if v == nil {
+				if has {
+					return fmt.Sprintf("option %s takes no value", name)
+				}
+				continue
+			}
+			if !has {
+				var got bool
+				if val, got = need(name); !got {
+					return fmt.Sprintf("option %s needs a value", name)
+				}
+			}
+			if !v(val) {
+				return fmt.Sprintf("option %s: value %q is not one a read may use", name, val)
+			}
+		case strings.HasPrefix(a, "-"):
+			for j := 1; j < len(a); j++ {
+				k := "-" + string(a[j])
+				v, ok := sp.opts[k]
+				if !ok {
+					return fmt.Sprintf("option %s (in %s) is not one a read may use", k, a)
+				}
+				if v == nil {
+					continue
+				}
+				val := a[j+1:]
+				if val == "" {
+					var got bool
+					if val, got = need(k); !got {
+						return fmt.Sprintf("option %s needs a value", k)
+					}
+				}
+				if !v(val) {
+					return fmt.Sprintf("option %s: value %q is not one a read may use", k, val)
+				}
+				break
+			}
+		default:
+			if sp.pos == nil {
+				return fmt.Sprintf("argument %q: this command takes no positional argument in a read", a)
+			}
+			if err := sp.pos(rc, a, enum[i]); err != nil {
+				return err.Error()
+			}
+		}
+	}
+	return ""
+}
+
+// optBanned is btrfs's check: a long option, or one a GNU parser would expand to it, or a short one in a cluster.
+func optBanned(arg string, long []string, shorts string) bool {
+	switch {
+	case strings.HasPrefix(arg, "--"):
+		name, _, _ := strings.Cut(arg, "=")
+		for _, b := range long {
+			if name == b || (len(name) >= 3 && strings.HasPrefix(b, name)) {
+				return true
+			}
+		}
+	case strings.HasPrefix(arg, "-") && len(arg) > 1:
+		return strings.ContainsAny(arg[1:], shorts)
+	}
+	return false
+}
+
+func checkBtrfs(a []string) string {
+	if len(a) < 2 {
+		return "it takes a group and a verb"
+	}
+	ok := map[string]bool{"filesystem du": true, "filesystem df": true, "filesystem usage": true, "filesystem show": true,
+		"subvolume list": true, "subvolume show": true, "qgroup show": true, "device stats": true}
+	if !ok[a[0]+" "+a[1]] {
+		return "its group and verb are one of filesystem du|df|usage|show, subvolume list|show, qgroup show, device stats"
+	}
+	if a[0] == "device" {
+		for _, x := range a[2:] {
+			if optBanned(x, []string{"--reset"}, "z") {
+				return "device stats never resets"
+			}
+		}
+	}
+	return ""
+}
+
 // maxCombos bounds how many argvs one action's enum values expand to.
 const maxCombos = 4096
 
 // checkReadArgv applies the tool's rules to every argv the action can run: each enum value in the position it
 // fills. real is the resolved path of argv[0].
-func checkReadArgv(a Action, real string) error {
+func checkReadArgv(a Action, real string, rc readCtx) error {
+	if !inReadToolDir(real) {
+		return fmt.Errorf("argv[0] %q: a read's command lives in /usr/bin, /bin, /usr/sbin or /sbin", real)
+	}
 	base := strings.ToLower(filepath.Base(real))
 	tool, ok := readTools[base]
 	if !ok {
 		return fmt.Errorf("argv[0] %q: a read runs one of df, du, ls, stat, findmnt, lsblk, free, uptime, ps, ss, nvidia-smi, cat, head, tail, wc, systemctl, journalctl, btrfs", base)
 	}
-	// the placeholders in argv, with their values
 	var slots []int
 	n := 1
 	for i, el := range a.Argv {
@@ -132,10 +403,12 @@ func checkReadArgv(a Action, real string) error {
 		}
 	}
 	argv := append([]string(nil), a.Argv...)
+	isEnum := make([]bool, len(argv))
 	var walk func(k int) error
 	walk = func(k int) error {
 		if k < len(slots) {
 			m := placeRe.FindStringSubmatch(a.Argv[slots[k]])
+			isEnum[slots[k]] = true
 			for _, v := range a.Params[m[1]].Values {
 				argv[slots[k]] = v
 				if err := walk(k + 1); err != nil {
@@ -149,14 +422,15 @@ func checkReadArgv(a Action, real string) error {
 			if why := forbiddenElement(x); why != "" {
 				return fmt.Errorf("argument %q: a read runs no %s", x, why)
 			}
-			if optBanned(x, tool.longBanned, tool.shortBanned) {
-				return fmt.Errorf("argument %q: %s takes no such option in a read", x, base)
-			}
 		}
-		if tool.args != nil {
-			if why := tool.args(args); why != "" {
-				return fmt.Errorf("%s: %s (argv %q)", base, why, strings.Join(argv, " "))
-			}
+		why := ""
+		if tool.btrfs {
+			why = checkBtrfs(args)
+		} else {
+			why = parseArgs(tool, rc, args, isEnum[1:])
+		}
+		if why != "" {
+			return fmt.Errorf("%s: %s (argv %q)", base, why, strings.Join(argv, " "))
 		}
 		return nil
 	}
