@@ -13,6 +13,7 @@
 # travels in the staging folder, which is deleted on both ends when this ends, and the host deletes the
 # token as soon as enrolment has used it. The remote step runs under sudo with a terminal, so sudo can
 # ask for a password. Revoking a host needs no access to it: `flotilla host revoke NAME`.
+# SSH_TARGET `local` installs on this machine: the same staging and remote-install.sh, with sudo and no SSH.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 IMG="golang@sha256:cfa27959837144bf4649802ba38e59daffd0dd2a7994aa83daaf113285b0f551"  # golang:1.26, as scripts/go.sh
@@ -31,10 +32,14 @@ while [ $# -gt 0 ]; do
   shift 2
 done
 
+on_target() {  # on_target CMD: run a shell command on the target
+  if [ "$TARGET" = local ]; then /bin/sh -c "$1"; else ssh "$TARGET" "$1"; fi
+}
+
 STAGE="$(mktemp -d)"; REMOTE=''
 cleanup() {
   rm -rf "$STAGE"
-  [ -z "$REMOTE" ] || ssh "$TARGET" "rm -rf '$REMOTE'" || echo "WARN: could not remove $TARGET:$REMOTE"
+  [ -z "$REMOTE" ] || on_target "rm -rf '$REMOTE'" || echo "WARN: could not remove $TARGET:$REMOTE"
 }
 trap cleanup EXIT
 chmod 700 "$STAGE"
@@ -75,7 +80,8 @@ remove) stage_common ;;
 *) usage ;;
 esac
 
-REMOTE="$(ssh "$TARGET" 'mktemp -d /tmp/flotilla-stage.XXXXXX')"
-scp -q -p "$STAGE"/* "$TARGET:$REMOTE/"
+REMOTE="$(on_target 'mktemp -d /tmp/flotilla-stage.XXXXXX')"
+if [ "$TARGET" = local ]; then cp -p "$STAGE"/* "$REMOTE/"; else scp -q -p "$STAGE"/* "$TARGET:$REMOTE/"; fi
 echo "== $CMD on $TARGET"
-ssh -t "$TARGET" "sudo /bin/bash '$REMOTE/remote-install.sh' '$REMOTE' $CMD"
+if [ "$TARGET" = local ]; then sudo /bin/bash "$REMOTE/remote-install.sh" "$REMOTE" "$CMD"
+else ssh -t "$TARGET" "sudo /bin/bash '$REMOTE/remote-install.sh' '$REMOTE' $CMD"; fi
