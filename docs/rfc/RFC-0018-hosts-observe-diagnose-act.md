@@ -52,18 +52,25 @@ Rules that follow:
    ceilings), kept per host in the private fleets. Ssh wrappers and one-off workflows become
    allowlisted actions over time.
 6. **Sizes that predict a delete are exclusive bytes.** On btrfs or ZFS that is the filesystem's
-   own accounting (`btrfs filesystem du`), never `du`.
+   own accounting (`btrfs filesystem du`), never `du`. Even that is an upper bound where the
+   filesystem keeps snapshots: on the X3 (2026-12-02) deletes of 405 GB exclusive freed 94 GB,
+   the rest pinned by the root's snapper snapshots. A finding says so whenever snapshots exist.
 
 ## 3. Observe: what the collectors carry
 
 Already there on every host this installation watches: filesystem free and size
-(`node_filesystem_*`), GPU mode and processes on the DGX, service checks, CI runner metrics. Two
-additions, both the observability stack's:
+(`node_filesystem_*`; on the X3 its own whole-filesystem series), GPU mode and processes on the
+DGX, service checks, CI runner metrics, and **container engine usage** per engine (images, build
+cache, volumes, from `docker system df`: `docker_engine_*{box, engine}`, on the mini and hourly for
+the X3's dev engine; the CI runners' engines per runner).
+
+One addition, the observability stack's (the homelab session, 2026-12-02: it does not exist yet):
 
 - **disk usage by directory:** the top directories two levels under fixed roots (`/home`, `/work`,
-  `/var/lib/docker`, a host's data paths), every 15 to 30 minutes, capped to the top N per root so
-  the series stay bounded; exclusive bytes where the filesystem shares extents;
-- **container engine usage:** images, build cache, volumes (`docker system df`), per engine.
+  `/var/lib/docker`, a host's data paths), capped to the top N per root so the series stay
+  bounded; exclusive bytes where the filesystem shares extents. Hourly with a timeout, or a cheap
+  first pass, not every 15 minutes: one `btrfs filesystem du -s` of a single snapshots folder on
+  the X3 took several minutes.
 
 flotilla's monitors use them as they use any series.
 
@@ -120,14 +127,17 @@ infra session listed, at propose permanently for anything irreversible).
   issues in a project's repo. An operator case's finding with an owner is close to the same thing.
   Whether a routed finding goes through triage's filing (its gates, its dedup) or a filing step of
   its own is the next decision, after the read class.
-- **Who runs the collectors on the X3 and the laptop,** which are dev machines, not servers.
+- **Collectors on the laptop.** The X3's run as the homelab repo's user units (a per-directory
+  step fits there); the laptop has none.
+- **Snapshot usage needs root.** What snapshots pin (rule 6) is not readable by an unprivileged
+  read: a privileged collector, or a write-class action held at propose, would carry it.
 - **Prod:** whether its chores move from GitHub workflows to its agent, or the agent only dispatches
   them.
 
 ## 9. Steps
 
 1. `metric-monitor@3`, replayed on 30 days of every host before it ships (AGENTS.md rule 3).
-2. The directory and engine collectors (the observability stack's).
+2. The directory collector (the observability stack's; the engine collector exists).
 3. The read class: hostcfg, the agent, the probe, the ADR-0006 amendment, with a review.
 4. The agent on every host (the mini, the X3, the DGX, prod, the laptop): the same build and
    installer, a config per host, the reads first. Each install needs sudo on its host, so the
