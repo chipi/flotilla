@@ -146,7 +146,7 @@ class Unknown(unittest.TestCase):
         pts = series(24, lambda h: 800 - 10 * h)
         # the series returns after 25h with a single reading: the window then holds one point, too few to fit
         cases = disk_trend.replay(pts + [(25 * HOUR, 300 * GB, SIZE)], steps_to(25 * HOUR, 26), P)
-        self.assertTrue(cases[1].reported)
+        self.assertTrue(cases[6].reported)
         self.assertEqual(cases[-1].reading.status, "unknown")
         self.assertTrue(cases[-1].reported)
 
@@ -171,6 +171,94 @@ class Hysteresis(unittest.TestCase):
         self.assertEqual([c.held for c in cases[15:18]], [True, True, False])
 
 
+def piecewise(start_gb, legs, step=300):
+    """[(t, free, size)] of legs [(hours, gb_per_hour)] (negative shrinks) from start_gb, one point per step."""
+    pts, free, t = [], start_gb, 0
+    for hours, rate in legs:
+        for _ in range(int(hours * HOUR / step)):
+            t += step
+            free += rate * step / HOUR
+            pts.append((t, free * GB, SIZE))
+    return pts
+
+
+def trend(**over):
+    base = dict(window=HOUR, horizon=10 * HOUR, floor=0.10, clear_after=2, step=300)
+    return disk_trend.Params(**dict(base, **over))
+
+
+def run_pts(pts, p):
+    return disk_trend.replay(pts, [x[0] for x in pts], p)
+
+
+class Bands(unittest.TestCase):
+    """The hysteresis: the rate trigger opens after open_after readings and clears only past clear_factor x horizon, and the floor
+    clears only at floor_clear, so a series on the boundary is one case and not a flap."""
+
+    def test_the_rate_trigger_waits_for_open_after_readings_in_a_row(self):
+        pts = piecewise(400, [(3, -50)])                         # 8h to full from the start: under the 10h horizon
+        for n in (1, 3, 5):
+            cases = run_pts(pts, trend(open_after=n))
+            first = next(i for i, c in enumerate(cases) if c.reading.status == "trigger")
+            opened = next(i for i, c in enumerate(cases) if c.reported)
+            self.assertEqual(opened - first, n - 1, n)
+
+    def test_a_dip_under_the_horizon_shorter_than_open_after_never_opens(self):
+        # a burst of steep shrink inside an otherwise gentle trend: the fit reads under the horizon for a few readings, then recovers
+        pts = piecewise(600, [(3, -2), (0.5, -150), (3, -2)])
+        p = trend(window=3 * HOUR, horizon=24 * HOUR, open_after=1)
+        raw = [c.reading.status == "trigger" for c in run_pts(pts, p)]
+        longest = max(len(s) for s in "".join("x" if r else " " for r in raw).split(" "))
+        self.assertGreater(longest, 0)
+        p = trend(window=3 * HOUR, horizon=24 * HOUR, open_after=longest + 1)
+        self.assertFalse(any(c.reported for c in run_pts(pts, p)))
+
+    def test_the_floor_opens_at_once_whatever_open_after(self):
+        pts = piecewise(90, [(2, 0)])
+        cases = run_pts(pts, trend(open_after=50))
+        self.assertTrue(cases[0].reported)
+
+    def test_a_reading_between_the_horizon_and_the_clear_factor_keeps_the_case_open(self):
+        # 400 GB at 50 GB an hour (8h), then 20 GB an hour from 300 GB (about 13.8h: past the 10h horizon, short of 15h), then 5 an hour
+        pts = piecewise(400, [(2, -50), (1.2, -20), (1.5, -5)])
+        band_end = int((2 + 1.2) * 12) - 1
+        for factor, want in ((1.5, True), (1.0, False)):
+            cases = run_pts(pts, trend(clear_factor=factor, open_after=3))
+            self.assertTrue(any(c.reported for c in cases[:24]), factor)
+            self.assertEqual(cases[band_end].reading.status, "clear")
+            self.assertEqual(cases[band_end].reported, want, factor)
+        cases = run_pts(pts, trend())
+        self.assertTrue(cases[band_end].held)
+        self.assertFalse(cases[-1].reported)                     # at 5 an hour the time to full is far past 15h
+
+    def test_a_series_that_stops_shrinking_clears_whatever_the_factor(self):
+        pts = piecewise(400, [(2, -50), (3, 0)])
+        self.assertFalse(run_pts(pts, trend(clear_factor=10))[-1].reported)
+
+    def test_the_floor_clears_only_at_floor_clear(self):
+        pts = [(i * 300, f * GB, SIZE) for i, f in enumerate([90] * 15 + [110] * 15 + [130] * 15)]
+        p = trend(floor_clear=0.12)
+        cases = run_pts(pts, p)
+        self.assertTrue(cases[0].reported)
+        self.assertTrue(cases[29].reported)                      # 11%: above the floor, under floor_clear
+        self.assertTrue(cases[29].held)
+        self.assertFalse(cases[-1].reported)                     # 13%
+
+    def test_floor_clear_defaults_to_two_points_above_the_floor(self):
+        self.assertAlmostEqual(trend().floor_clear, 0.12)
+        self.assertAlmostEqual(trend(floor=0.5).floor_clear, 0.52)
+
+    def test_a_flap_on_the_boundary_is_one_case(self):
+        # a shrink that alternates 12 and 9 GB an hour: the time to full wobbles across the 28h horizon
+        pts = piecewise(400, [(1, -12), (1, -9)] * 6)
+
+        def transitions(**over):
+            r = [c.reported for c in run_pts(pts, trend(horizon=28 * HOUR, window=HOUR, **over))]
+            return sum(1 for a, b in zip(r, r[1:]) if a != b)
+        self.assertEqual(transitions(), 1)                                   # opens once and stays open
+        self.assertGreater(transitions(open_after=1, clear_factor=1.0), 2)   # v3 without the bands flaps
+
+
 class Merge(unittest.TestCase):
     def test_size_is_carried_forward_and_a_point_without_one_is_dropped(self):
         got = disk_trend.merge_series([(0, 5), (10, 4), (20, 3)], [(5, 100), (15, 200)])
@@ -188,6 +276,10 @@ class Config(unittest.TestCase):
         p = self.cfg().trend
         self.assertEqual((p.window, p.horizon, p.floor, p.clear_after, p.step), (DAY, 72 * HOUR, 0.10, 1, STEP))
         self.assertEqual(self.cfg().hold, 7 * DAY)
+        self.assertEqual((p.open_after, p.clear_factor), (3, 1.5))
+        self.assertAlmostEqual(p.floor_clear, 0.12)
+        c = self.cfg(MONITOR_OPEN_AFTER="5", MONITOR_CLEAR_FACTOR="2", MONITOR_FLOOR_CLEAR="0.15").trend
+        self.assertEqual((c.open_after, c.clear_factor, c.floor_clear), (5, 2.0, 0.15))
 
     def test_a_bad_value_is_a_config_error_never_a_query(self):
         for name, over in {"floor 1": {"MONITOR_FLOOR": "1"}, "floor text": {"MONITOR_FLOOR": "low"}, "floor zero": {"MONITOR_FLOOR": "0"},
@@ -195,6 +287,9 @@ class Config(unittest.TestCase):
                            "window too long": {"MONITOR_WINDOW": "30d"}, "horizon zero": {"MONITOR_HORIZON": "0h"},
                            "hold under the window": {"MONITOR_HOLD": "2h"}, "step too coarse": {"MONITOR_STEP": "30m", "MONITOR_WINDOW": "2h"},
                            "step too fine for the hold": {"MONITOR_STEP": "1m", "MONITOR_HOLD": "30d"},
+                           "open_after 0": {"MONITOR_OPEN_AFTER": "0"}, "clear_factor under 1": {"MONITOR_CLEAR_FACTOR": "0.5"},
+                           "clear_factor text": {"MONITOR_CLEAR_FACTOR": "big"}, "floor_clear under the floor": {"MONITOR_FLOOR_CLEAR": "0.05"},
+                           "floor_clear 1": {"MONITOR_FLOOR_CLEAR": "1"},
                            "group_by without instance": {"MONITOR_GROUP_BY": "mountpoint"}, "clear_after 0": {"MONITOR_CLEAR_AFTER": "0"},
                            "exclude a quote": {"MONITOR_EXCLUDE": '{"fstype": "a\\"b"}'}}.items():
             with self.assertRaises(common.ConfigError, msg=name):
@@ -346,8 +441,14 @@ class Replay(unittest.TestCase):
         self.assertNotRegex(s, r"v3  clear")
 
     def test_the_summary_line_counts_both(self):
-        out = self.run_it("--clear-after", "2")
-        self.assertRegex(out, r"REPLAY SUMMARY v2 opens=\d+ v3 opens=\d+ v2 hours=\d+ v3 hours=\d+")
+        out = self.run_it()
+        self.assertRegex(out, r"REPLAY SUMMARY v2 opens=\d+ v3 opens=\d+ v2 hours=\d+ v3 hours=\d+ v2 flaps=1 v3 flaps=0")   # the dark group's v2 case is 100 minutes
+        self.assertIn("open_after 3 clear_factor 1.5; clear_after 2", out)
+
+    def test_flaps_are_the_cases_that_close_within_two_hours(self):
+        self.assertEqual(replay.flaps([False, True, True, False] + [True] * 13 + [False], 600), 1)
+        self.assertEqual(replay.flaps([True, True, False], 3600), 0)
+        self.assertEqual(replay.flaps([False, True, True], 600), 0)      # still open at the end of the data: not a flap
 
     def test_it_reads_a_file_by_name_when_the_series_carry_no_metric_name(self):
         for n, key in (("avail.json", "avail"), ("size.json", "size")):

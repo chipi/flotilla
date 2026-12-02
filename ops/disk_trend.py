@@ -25,12 +25,21 @@ class Params:
     floor: float       # a free ratio below this opens a case whatever the trend
     clear_after: int   # clear readings in a row before an open case clears
     step: int          # seconds between readings
+    # the bands: a series riding the boundary is one case, not a flap
+    open_after: int = 3          # readings in a row under the horizon before the rate trigger opens (the floor opens at once)
+    clear_factor: float = 1.5    # an open case clears on the rate only when the time to full is over this x horizon, or not shrinking
+    floor_clear: float = None    # and on the floor only at this free ratio (default floor + 0.02)
+
+    def __post_init__(self):
+        if self.floor_clear is None:
+            self.floor_clear = min(self.floor + 0.02, 0.99)
 
 
 @dataclass
 class Reading:
     t: float
-    status: str                   # trigger | clear | unknown
+    status: str                   # trigger | clear | unknown: trigger is a raw reading under the horizon or the floor, before the bands
+    cleared: bool = False         # a clear reading that is also past the bands: the only kind that counts toward clear_after
     trigger: str = ""             # rate | floor, when status is trigger
     free: float = None
     size: float = None
@@ -90,6 +99,8 @@ def read(points, times, t, p):
     elif slope is None:
         r.status = "unknown"
         r.why = f"{len(win)} points in the window, a fit needs {MIN_POINTS} spanning half of it"
+    if r.status == "clear":
+        r.cleared = ratio >= p.floor_clear and (ttf is None or ttf * 3600 > p.clear_factor * p.horizon)
     return r
 
 
@@ -106,17 +117,24 @@ class Case:
 def replay(points, steps, p):
     """[Case] of one group, one per step in order: the state machine over the readings."""
     times = [x[0] for x in points]
-    opened, run, last, out = False, 0, None, []
+    opened, run, under, last, out = False, 0, 0, None, []
     for t in steps:
         r = read(points, times, t, p)
         if r.status == "trigger":
-            opened, run = True, 0
+            run = 0
+            if r.trigger == "floor":
+                opened, under = True, 0
+            else:
+                under += 1
+                opened = opened or under >= p.open_after
         elif r.status == "clear":
-            run += 1
+            under = 0
+            # a reading between the open and the clear levels neither closes the case nor counts toward closing it
+            run = run + 1 if r.cleared else 0
             if opened and run >= p.clear_after:
                 opened = False
         else:
-            run = 0
+            run, under = 0, 0
         if r.status != "unknown":
             last = r
         out.append(Case(t, opened, r, last, opened and r.status == "clear", run))

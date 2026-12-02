@@ -23,12 +23,12 @@ func TestMetricMonitorV3IsANewVersionAndV2IsUntouched(t *testing.T) {
 	if got := strings.Join(names, " "); got != "action metric size_metric group_by exclude clear_after step" {
 		t.Errorf("metric-monitor@2 params are %s: v2 stays as it was", got)
 	}
-	for _, want := range []string{"metric", "size_metric", "group_by", "exclude", "clear_after", "step", "window", "horizon", "floor", "hold"} {
+	for _, want := range []string{"metric", "size_metric", "group_by", "exclude", "clear_after", "step", "window", "horizon", "floor", "hold", "open_after", "clear_factor", "floor_clear"} {
 		if _, ok := v3.ParamByName(want); !ok {
 			t.Errorf("metric-monitor@3 has no %s", want)
 		}
 	}
-	for _, opt := range []string{"exclude", "clear_after", "step", "window", "horizon", "floor", "hold"} {
+	for _, opt := range []string{"exclude", "clear_after", "step", "window", "horizon", "floor", "hold", "open_after", "clear_factor", "floor_clear"} {
 		if p, _ := v3.ParamByName(opt); !p.Optional {
 			t.Errorf("metric-monitor@3 %s is optional: a flow that omits it takes the default", opt)
 		}

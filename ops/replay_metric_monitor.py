@@ -14,7 +14,8 @@ the same history, one reading per --step, and print per group the transitions of
   known   (v3) the group reads again
 
 v2 opens below --threshold (the registry action's free_ratio_below, default 0.15) and clears after --clear-after clear readings; a series
-that vanishes reads as clear to it. v3 uses --window, --horizon, --floor and the same --clear-after. The replay carries v3's state for the
+that vanishes reads as clear to it. v3 uses --window, --horizon, --floor, --open-after, --clear-factor, --floor-clear and the same
+--clear-after (default 2, the spec's). The summary counts each version's flaps: cases that opened and closed within 2h. The replay carries v3's state for the
 whole file: the live monitor's `hold` (how long a dark group stays reported) is not applied. Python stdlib only.
 """
 import argparse
@@ -29,7 +30,8 @@ import free_ratio  # noqa: E402
 import metric_monitor as v2  # noqa: E402
 import metric_monitor_v3 as v3  # noqa: E402
 
-LOOKBACK = 600      # a sample answers the steps within 10m after it, as free_ratio.WINDOW does live
+FLAP_HOURS = 2      # a case that opens and closes within this is a flap
+LOOKBACK = 600     # a sample answers the steps within 10m after it, as free_ratio.WINDOW does live
 
 
 def load(path):
@@ -85,7 +87,8 @@ def replay(series, times, args):
         key = tuple(s["labels"].get(g, "") for g in args.group_by)
         g = groups.setdefault(key, {"labels": {k: s["labels"].get(k, "") for k in args.group_by}, "series": []})
         g["series"].append((resample(s["avail"], grid), resample(s["size"], grid)))
-    p = disk_trend.Params(window=args.window, horizon=args.horizon, floor=args.floor, clear_after=args.clear_after, step=args.step)
+    p = disk_trend.Params(window=args.window, horizon=args.horizon, floor=args.floor, clear_after=args.clear_after, step=args.step,
+                          open_after=args.open_after, clear_factor=args.clear_factor, floor_clear=args.floor_clear)
     # v3 per group
     cases = {}
     for key, g in groups.items():
@@ -159,8 +162,21 @@ def events(groups, grid, cases, reported2, ratios, args):
         hours = args.step / 3600
         summ[key] = {"v2_opens": len(eps2), "v3_opens": len(eps3), "v2_hours": sum(reported2[key]) * hours,
                      "v3_hours": sum(c.reported for c in cases[key]) * hours,
+                     "v2_flaps": flaps(reported2[key], args.step), "v3_flaps": flaps([c.reported for c in cases[key]], args.step),
                      "leads": [lead(t, cases[key], grid) for t in eps2]}
     return out, summ
+
+
+def flaps(reported, step):
+    """How many cases opened and closed within FLAP_HOURS: a run of reported steps shorter than that, ended inside the data."""
+    n, run = 0, 0
+    for rep in reported:
+        if rep:
+            run += 1
+        else:
+            n += run > 0 and run * step < FLAP_HOURS * 3600
+            run = 0
+    return n
 
 
 def open_text(r):
@@ -195,7 +211,10 @@ def main(argv):
     ap.add_argument("--horizon", default="72h")
     ap.add_argument("--floor", type=float, default=0.10)
     ap.add_argument("--threshold", type=float, default=0.15, help="v2's free_ratio_below")
-    ap.add_argument("--clear-after", type=int, default=1)
+    ap.add_argument("--clear-after", type=int, default=2, help="the spec's: clear readings in a row, both versions")
+    ap.add_argument("--open-after", type=int, default=3, help="v3: readings under the horizon in a row before the rate trigger opens")
+    ap.add_argument("--clear-factor", type=float, default=1.5, help="v3: clears on the rate only past this x the horizon")
+    ap.add_argument("--floor-clear", type=float, default=None, help="v3: clears on the floor only at this ratio (default floor + 0.02)")
     args = ap.parse_args(argv)
     args.group_by = args.group_by.split(",")
     args.step = v2.STEP_RE.match(args.step) and int(args.step[:-1]) * {"s": 1, "m": 60}[args.step[-1]]
@@ -205,23 +224,27 @@ def main(argv):
         args.horizon = v3.duration(env, "MONITOR_HORIZON", "72h", 3600, 30 * 86400)
     except Exception as e:
         raise SystemExit(str(e))
-    if not args.step or not (args.files or args.avail_file) or not 0 < args.floor < 1 or not 0 < args.threshold < 1 or args.clear_after < 1:
-        raise SystemExit("need input files, a --step such as 10m, a floor and a threshold between 0 and 1, and --clear-after of 1 or more")
+    if not args.step or not (args.files or args.avail_file) or not 0 < args.floor < 1 or not 0 < args.threshold < 1 or args.clear_after < 1 \
+            or args.open_after < 1 or args.clear_factor < 1:
+        raise SystemExit("need input files, a --step such as 10m, a floor and a threshold between 0 and 1, --clear-after and --open-after "
+                         "of 1 or more, and a --clear-factor of 1 or more")
     series, times = collect(args.files, args.avail_metric, args.size_metric, args.avail_file, args.size_file, args.group_by)
     groups, grid, cases, reported2, ratios = replay(series, times, args)
     ev, summ = events(groups, grid, cases, reported2, ratios, args)
     print(f"REPLAY {stamp(grid[0])} to {stamp(grid[-1])}, step {args.step}s, {len(groups)} groups; v2 threshold {args.threshold:g}; "
-          f"v3 window {args.window // 3600}h horizon {args.horizon // 3600}h floor {args.floor:g}; clear_after {args.clear_after}")
+          f"v3 window {args.window // 3600}h horizon {args.horizon // 3600}h floor {args.floor:g}; open_after {args.open_after} clear_factor {args.clear_factor:g}; "
+          f"clear_after {args.clear_after}")
     for key in sorted(groups):
         s = summ[key]
-        print(f"\n{' '.join(k for k in key if k) or '(group)'}: v2 opened {s['v2_opens']}x ({s['v2_hours']:.0f}h open), "
-              f"v3 opened {s['v3_opens']}x ({s['v3_hours']:.0f}h open)")
+        print(f"\n{' '.join(k for k in key if k) or '(group)'}: v2 opened {s['v2_opens']}x ({s['v2_hours']:.0f}h open, {s['v2_flaps']} "
+              f"under {FLAP_HOURS}h), v3 opened {s['v3_opens']}x ({s['v3_hours']:.0f}h open, {s['v3_flaps']} under {FLAP_HOURS}h)")
         for t, v, text in ev[key]:
             print(f"  {stamp(t)}  {v}  {text}")
         for l in s["leads"]:
             print("  v2 open " + ("with v3 not open" if l is None else f"after v3 had been open {l:.1f}h"))
     print(f"\nREPLAY SUMMARY v2 opens={sum(s['v2_opens'] for s in summ.values())} v3 opens={sum(s['v3_opens'] for s in summ.values())} "
-          f"v2 hours={sum(s['v2_hours'] for s in summ.values()):.0f} v3 hours={sum(s['v3_hours'] for s in summ.values()):.0f}")
+          f"v2 hours={sum(s['v2_hours'] for s in summ.values()):.0f} v3 hours={sum(s['v3_hours'] for s in summ.values()):.0f} "
+          f"v2 flaps={sum(s['v2_flaps'] for s in summ.values())} v3 flaps={sum(s['v3_flaps'] for s in summ.values())} (opens under {FLAP_HOURS}h)")
 
 
 if __name__ == "__main__":

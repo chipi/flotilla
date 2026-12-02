@@ -8,7 +8,11 @@ by kind and target) and clears it when a run no longer reports the group.
   unknown  a group with no data at a step, or too few points to fit (disk_trend.MIN_POINTS spanning half the window), is neither
            opened nor cleared there: an open case stays open, and a group that went dark stays reported until `hold` has passed since
            its last trigger. Unknown is never read as clear (v2 reads a vanished series as clear)
-  clear_after  as v2: this many clear readings in a row before a case clears, and an unknown reading breaks the run
+  bands    a series riding the boundary is one case, not a flap. The rate trigger opens after `open_after` readings in a row under the
+           horizon (the floor opens at once), and an open case clears only on readings that are not shrinking or whose time to full is
+           over clear_factor x horizon, and whose free ratio is at least floor_clear (default floor + 0.02). A reading in between keeps
+           the case open and breaks the run of clear ones
+  clear_after  as v2: this many such clear readings in a row before a case clears, and an unknown reading breaks the run
 
 The monitor keeps no state: it replays the group's history (window + hold, one reading per step) and reports where the replay ends.
 The case carries free_bytes, size_bytes, free_ratio, rate_bytes_per_day (signed), time_to_full_hours (null when not shrinking) and
@@ -17,7 +21,8 @@ trigger (rate | floor); while the group is dark they are its last reading's, wit
 Environment (the block's params, set on the run's command by the generator):
   MONITOR_METRIC, MONITOR_SIZE_METRIC, MONITOR_GROUP_BY (a, b), MONITOR_EXCLUDE (a JSON object, validated here), MONITOR_CLEAR_AFTER
   (default 1), MONITOR_STEP (default 10m: the step's `every`), MONITOR_WINDOW (default 24h), MONITOR_HORIZON (default 72h),
-  MONITOR_FLOOR (default 0.10), MONITOR_HOLD (default 7d), VM_URL, FLOTILLA_PLAN_FILE. --kind is the flow's case kind.
+  MONITOR_FLOOR (default 0.10), MONITOR_OPEN_AFTER (default 3), MONITOR_CLEAR_FACTOR (default 1.5), MONITOR_FLOOR_CLEAR
+  (default floor + 0.02), MONITOR_HOLD (default 7d), VM_URL, FLOTILLA_PLAN_FILE. --kind is the flow's case kind.
 """
 import json
 import os
@@ -34,7 +39,8 @@ import metric_monitor as v2  # noqa: E402
 
 DURATION_RE = re.compile(r"^([1-9][0-9]{0,3})([mhd])$")
 UNITS = {"m": 60, "h": 3600, "d": 86400}
-MAX_STEPS = 5000    # a replay of hold / step readings per group
+NUMBER_RE = re.compile(r"^[0-9]{1,2}(\.[0-9]{1,3})?$")
+MAX_STEPS = 5000   # a replay of hold / step readings per group
 
 
 @dataclass
@@ -94,6 +100,15 @@ def parse_config(environ, kind):
     floor = (environ.get("MONITOR_FLOOR") or "0.10").strip()
     if not free_ratio.FRACTION_RE.match(floor) or not 0 < float(floor) < 1:
         raise common.ConfigError(f"MONITOR_FLOOR is a fraction above 0 and below 1, such as 0.10, not {floor[:20]!r}")
+    open_after = (environ.get("MONITOR_OPEN_AFTER") or "3").strip()
+    if not open_after.isdigit() or not 1 <= int(open_after) <= v2.MAX_CLEAR_AFTER:
+        raise common.ConfigError(f"MONITOR_OPEN_AFTER is a count from 1 to {v2.MAX_CLEAR_AFTER}, not {open_after[:20]!r}")
+    factor = (environ.get("MONITOR_CLEAR_FACTOR") or "1.5").strip()
+    if not NUMBER_RE.match(factor) or not 1 <= float(factor) <= 10:
+        raise common.ConfigError(f"MONITOR_CLEAR_FACTOR is a number from 1 to 10, such as 1.5, not {factor[:20]!r}")
+    floor_clear = (environ.get("MONITOR_FLOOR_CLEAR") or "").strip()
+    if floor_clear and (not free_ratio.FRACTION_RE.match(floor_clear) or not float(floor) <= float(floor_clear) < 1):
+        raise common.ConfigError(f"MONITOR_FLOOR_CLEAR is a fraction from the floor up to 1, such as 0.12, not {floor_clear[:20]!r}")
     window = duration(environ, "MONITOR_WINDOW", "24h", 3600, 7 * 86400)
     horizon = duration(environ, "MONITOR_HORIZON", "72h", 3600, 30 * 86400)
     hold = duration(environ, "MONITOR_HOLD", "7d", window, 30 * 86400)
@@ -101,7 +116,9 @@ def parse_config(environ, kind):
         raise common.ConfigError(f"MONITOR_STEP {step}s fits fewer than {disk_trend.MIN_POINTS} readings in the window or more than "
                                  f"{MAX_STEPS} in the hold")
     return Config(kind=kind, metric=metrics[0], size_metric=metrics[1], group_by=group_by, exclude=exclude, hold=hold,
-                  trend=disk_trend.Params(window=window, horizon=horizon, floor=float(floor), clear_after=int(clear_after), step=step))
+                  trend=disk_trend.Params(window=window, horizon=horizon, floor=float(floor), clear_after=int(clear_after), step=step,
+                                         open_after=int(open_after), clear_factor=float(factor),
+                                         floor_clear=float(floor_clear) if floor_clear else None))
 
 
 def group_key(cfg, labels):

@@ -29,6 +29,12 @@ params:
   horizon: {kind: string, env: MONITOR_HORIZON, optional: true}
   # a case also opens when the free ratio is below this, whatever the trend (default 0.10)
   floor: {kind: string, env: MONITOR_FLOOR, optional: true}
+  # the rate trigger opens only after this many readings in a row under the horizon; the floor opens at once (default 3)
+  open_after: {kind: count, env: MONITOR_OPEN_AFTER, optional: true}
+  # an open case clears on the rate only when the time to full is over this x horizon, or the series is not shrinking (default 1.5)
+  clear_factor: {kind: string, env: MONITOR_CLEAR_FACTOR, optional: true}
+  # and on the floor only at this free ratio (default floor + 0.02)
+  floor_clear: {kind: string, env: MONITOR_FLOOR_CLEAR, optional: true}
   # how long a group that went dark stays reported after its last trigger (default 7d; the window to 30d). The monitor keeps no
   # state, so this is how much history the replay reads
   hold: {kind: string, env: MONITOR_HOLD, optional: true}
