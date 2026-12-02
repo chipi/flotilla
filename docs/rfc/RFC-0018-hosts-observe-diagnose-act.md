@@ -72,7 +72,14 @@ One addition, the observability stack's (the homelab session, 2026-12-02: it doe
   first pass, not every 15 minutes: one `btrfs filesystem du -s` of a single snapshots folder on
   the X3 took several minutes.
 
-flotilla's monitors use them as they use any series.
+Live on one btrfs host since 2026-12-02 (the homelab session, with the operator's go):
+`host_dir_bytes{box, root, dir, kind}` (`kind` `total` or `exclusive`, the top 20 per root by each),
+with `host_dir_scan_complete`, `_seconds` and `_timestamp` per root. One sample an hour, so a reader
+uses `last_over_time(...[2h])`; a scan that hit its cap reads `complete` 0 and its sizes are partial.
+It calls `btrfs` only, so other filesystems, and roots that need root, are not covered yet.
+
+flotilla's monitors use them as they use any series, and an investigate step reads them with its
+existing `series` probe: where the growth is needs no host agent.
 
 ## 4. Diagnose: a read class on the host agent
 
