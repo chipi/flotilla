@@ -344,7 +344,13 @@ if [ "$UP_RC" != 0 ] || ! wait_healthy "$TAG"; then
   fi
   die "flotillad or the worker did not come up healthy (no earlier tag to roll back to)"
 fi
-docker exec flotillad /usr/local/bin/flotilla status | sed 's/^/   /'
+STATUS_OUT="$(docker exec flotillad /usr/local/bin/flotilla status)"
+printf '%s\n' "$STATUS_OUT" | sed 's/^/   /'
+# a remote worker refused for its version is no failure of this deploy (its machine upgrades after flotillad), but it runs nothing
+# until it does: say so (2026-12-03, a pass with four refused workers and nothing said)
+printf '%s\n' "$STATUS_OUT" | sed -n 's/^worker \([^:]*\): .*"error":"refused: \([^"]*\)".*"remote":true.*/\1 \2/p' | while read -r w why; do
+  say "WARN remote worker $w refused: $why; set FLOTILLA_TAG=$TAG in its machine's remote stack (deploy/remote/README.md)"
+done
 printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$TAG" "$COMMIT" pass >> "$LOG"
 event success "$TAG" "up and healthy (previous ${CURRENT:-none})${RESTORED:+; $RESTORED}"
 [ "$EVENT" != rollback ] || say "rolled back to $TAG (running and healthy)${RESTORED:+; $RESTORED}"

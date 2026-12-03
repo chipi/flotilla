@@ -105,7 +105,7 @@ FAKE_DOCKER = textwrap.dedent("""\
         t="$(cat "$STUB_CFG/running" 2>/dev/null)"
         healthy() { [ -n "$t" ] && [ ! -f "$(tagfile "$t" unhealthy)" ] && ! refuses "$t"; }
         case "$*" in
-          *"flotilla status"*) if healthy; then echo '{"ok":true}'; else echo '{"ok":false}'; fi; exit 0;;
+          *"flotilla status"*) if healthy; then echo '{"ok":true}'; else echo '{"ok":false}'; fi; cat "$STUB_CFG/workers" 2>/dev/null; exit 0;;
           *health*) healthy; exit $?;;
         esac;;
     esac
@@ -265,6 +265,19 @@ class DeployUpTest(DeployBase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn(f"DEPLOY FAIL ({self.new}): rolled back to {self.old}", r.stdout)
         self.assertEqual(self.running(), self.old)
+
+    def test_a_remote_worker_refused_for_its_version_is_a_warning_not_a_fail(self):
+        # 2026-12-03: the deploy passed while the X3's four remote workers were refused at the old tag, and nothing said so
+        with open(os.path.join(self.stub, "workers"), "w") as f:
+            f.write('worker bugfix: {"error":"refused: its version sha-0000000, not flotillad\'s %s","identity":"w-bugfix-x","ok":false,"remote":true,"version":"sha-0000000"}\n' % self.new)
+            f.write('worker bugfix-act: {"identity":"w-bugfix-act-x","ok":true,"remote":true,"version":"%s"}\n' % self.new)
+            f.write('worker triage: {"mode":"live","ok":true,"running":[],"version":"v","worker":"triage"}\n')
+        r = self.deploy(self.new)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"DEPLOY PASS ({self.new})", r.stdout)
+        self.assertIn("WARN remote worker bugfix refused: its version sha-0000000", r.stdout)
+        self.assertIn(f"FLOTILLA_TAG={self.new}", r.stdout)
+        self.assertNotIn("WARN remote worker bugfix-act", r.stdout)
 
     def test_a_good_up_still_passes(self):
         r = self.deploy(self.new)
