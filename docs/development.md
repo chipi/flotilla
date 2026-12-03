@@ -48,7 +48,7 @@ toolchain).
 | `make lint` | gofmt, go vet, every Python file compiles, `llms.txt` is current, no installation facts in the code | seconds |
 | `make test-unit` | Go tests (the root module under `-race`, and fleetd), the worker's and every fleet's unit tests | ~1 min |
 | `make ci-fast` | both of the above: what every push must pass | ~1 min |
-| `make test-e2e` | the whole platform in containers with the stand-ins: every example fleet end to end, the UI in Chromium, a host agent, a remote worker | ~10 min |
+| `make test-e2e` | the whole platform in containers with the stand-ins: every example fleet end to end, the UI in Chromium, a host agent, a remote worker; CI runs it on every push to main (`e2e.yml`), locally only to reproduce a CI failure | ~20 min in CI |
 | `make docs-validate` | markdownlint and the strict docs build | ~30 s |
 | `make replay` | an installation's replay gates over its recorded cases (from its private fleets repo) | varies |
 
@@ -76,7 +76,8 @@ Without Go installed: `make ci-fast GO=scripts/go.sh GOFMT="scripts/go.sh gofmt"
    past cases before it ships.
 3. Every model call goes through the one model client; what leaves the platform is decided by code
    after the model, never by the model.
-4. `make ci-fast` before every push, `make test-e2e` for anything that crosses a container boundary.
+4. `make ci-fast` before every push; CI runs the e2e stack on the push. Which check covers which
+   change: [CONTRIBUTING](https://github.com/chipi/flotilla/blob/main/CONTRIBUTING.md#3-which-check-covers-which-change).
 5. No installation facts in the code: `make lint` fails on a host name, a tailnet address, a home
    path or a real repo. An installation's facts live in its own private fleets repo and host config.
 

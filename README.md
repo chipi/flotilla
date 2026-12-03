@@ -111,6 +111,9 @@ make docs-serve   # these docs at http://127.0.0.1:8765
 No Go installed? `make ci-fast GO=scripts/go.sh GOFMT="scripts/go.sh gofmt"` runs the pinned Go
 image. More in [Developing flotilla](docs/development.md).
 
+Before your first change, read [CONTRIBUTING.md](CONTRIBUTING.md): what to read first, which check
+covers which change, and how a change reaches production.
+
 ## Docs
 
 <https://chipi.github.io/flotilla/>, built from [docs/](docs/index.md):
