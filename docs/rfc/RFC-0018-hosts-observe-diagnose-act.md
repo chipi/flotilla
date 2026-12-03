@@ -164,6 +164,53 @@ infra session listed, at propose permanently for anything irreversible).
    installer, a config per host, the reads first. Each install needs sudo on its host, so the
    operator runs it.
 5. Routing, with the triage fleet (§8).
+6. The host check (§10): the static checks, the CLI and the Hosts page, then the probe read, then
+   the e2e.
+
+## 10. Checking each layer of a host (amended 2026-12-03)
+
+The operator, 2026-12-03: "we have 3 levels for agent, and we need a way to check each layer, and
+somehow report on it in UI". Installing the agents on three hosts showed why: whether a host is
+covered was answered by hand, one query and one tool at a time.
+
+**One check per host, three verdicts.** flotillad computes, for each host it knows, one verdict
+per layer, `pass`, `fail` or `unknown`, each with the evidence it rests on and when it was
+taken. `unknown` is never shown as a pass.
+
+| Layer | Passes when | Evidence |
+| --- | --- | --- |
+| Observe | the host's metrics instance (flotillad.yaml `host_metrics`) has a `node_filesystem_avail_bytes` sample newer than 5 minutes; a host with no instance, or no metrics URL, is `unknown` | the newest sample's age |
+| Diagnose | the agent is connected; its certificate has more than 7 days left; its `read_ceiling` is `auto`; every read an enabled routine declares (`HOST_READS`) that this host lists is a `read` action; the host's last read (a case's or a probe's) succeeded within 24 hours, else `unknown` | the connection fields, each declared read against the allowlist, the last read's execution id |
+| Act | every write action on the host's allowlist has no failed last execution; an action never run is listed, not failed | each write action with its last execution's status and time |
+
+The agent's hello gains each action's class and the host's `read_ceiling` (an added field: flotillad
+is deployed before the agents are upgraded). An agent that does not report them leaves those cells
+`unknown`.
+
+- **Where it is computed:** in flotillad, from what it already holds (the hosts table, the agent's
+  allowlist as reported at connection, the loaded routines, the executions) and one metrics query
+  per host. It is a read: it changes nothing and plans nothing.
+- **When:** on demand (`flotilla host check [NAME]`, the Hosts page). It takes no ledger row.
+- **The probe read** is the one new path. An operator (the UI, the CLI; `ActHosts`, never an
+  agent, never MCP) asks a host for one of its `read` actions by name. flotillad signs it like a
+  case's read (`Approved: read`), the host decides as it does for any read (its `read_ceiling`, its
+  allowlist's class, its rate limit), and the result is stored as an execution with no case and an
+  event `host.probe` naming the operator. Its output is shown once and only its hash is kept, as
+  for a case's read. §4 said reads come only from a case's investigate step; this adds the
+  operator, for a read only, with the same limits.
+- **Reported:** the Hosts page shows the three verdicts per host, each linking to its evidence, and
+  a probe button per read action. `flotilla host check` prints the same, one line per layer, and
+  ends `HOST CHECK PASS` or `HOST CHECK FAIL` (an `unknown` is not a pass).
+
+**What a pass does not prove.** Observe passing does not prove a monitor would open a case: no host
+is below a threshold on the day of the check. That is proven by a drill (a recorded case at
+record), not by this check. Act passing proves the allowlist and past runs, not that a planned
+action would be approved or would succeed now.
+
+**A finding from building it:** a host read is refused to a routine at `record`
+(`internal/api/hostread.go`, "it reads no host"). An investigate step that declares `HOST_READS`
+must run at `propose` for its reads to run; for disk that is safe, since its only action
+(`disk.cleanup_known`) is record-only.
 
 ## Not covered
 
