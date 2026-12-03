@@ -550,6 +550,13 @@ func TestARecordedRoutineRemovedFromFleetsIsANote(t *testing.T) {
 	if !strings.Contains(rows(t, s), "ops/backup v1=live") {
 		t.Fatalf("its history stays: %s", rows(t, s))
 	}
+	// once every version is retired (`flotilla retire`), the start says nothing about it
+	if err := s.RetireRemoved(ctx, "ops/backup", 1, "user:ada", "cli", "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, plan, err = Reconcile(ctx, s, load(t, d)); err != nil || len(plan.Notes) != 0 {
+		t.Fatalf("all retired: %v %v", err, plan.Notes)
+	}
 }
 
 // Each is every version that loads, bound; Bound is each routine as its live version; Runnable leaves out what is

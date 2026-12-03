@@ -72,7 +72,9 @@ listed; with `shadows.enabled` (step 2) it also runs beside the live one, with n
   version plans them again. The previous version's plans stay approvable: it was live when it made
   them. A fix ships as a new number.
 - **Retire** stops a shadow. A live or previous version is moved by promote or roll back, never
-  retired.
+  retired, unless its routine has no spec any more (renamed or removed from the fleets; amended
+  2026-12-03): then any of its versions may be retired (`retired_kind` `removed`), and once all are,
+  flotillad's start no longer notes "recorded versions and no spec" for it. Its rows stay as its history.
 - Every state change is one store transaction with its `events` row (`version.deploy`, `update`,
   `promote`, `rollback`, `retire`, `rerecord`; subject `<routine>@v<n>`; who, via, why). Only an
   operator or an admin may ask (`ActVersion`): never an agent, never a worker, never the MCP server

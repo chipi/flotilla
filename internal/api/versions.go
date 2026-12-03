@@ -282,13 +282,25 @@ func (s *Server) RollbackVersion(ctx context.Context, c Caller, via, routineID s
 	return out, nil
 }
 
-// RetireVersion stops a shadow. A live or previous version is moved by promote or roll back, never retired.
+// RetireVersion stops a shadow. A live or previous version is moved by promote or roll back, never retired, unless
+// its routine has no spec any more (renamed or removed from the fleets): then any of its versions may be retired,
+// which ends the start's "recorded versions and no spec" note once all are.
 func (s *Server) RetireVersion(ctx context.Context, c Caller, via, routineID string, n int, why string) error {
 	if err := s.Check(ctx, c, ActVersion); err != nil {
 		return err
 	}
 	if _, err := s.routineByID(routineID); err != nil {
-		return err
+		if p := AsProblem(err); p == nil || p.Code != 404 {
+			return err
+		}
+		if err := s.Store.RetireRemoved(ctx, routineID, n, c.Name, via, strings.TrimSpace(why)); err != nil {
+			if errors.Is(err, store.ErrNoSuchVersion) {
+				return problem(404, "no such routine")
+			}
+			return storeProblem(err)
+		}
+		s.Log.Info("version of a removed routine retired", "routine", routineID, "version", n, "caller", c.Name, "via", via, "reason", why)
+		return nil
 	}
 	if err := s.Store.Retire(ctx, routineID, n, c.Name, via, strings.TrimSpace(why)); err != nil {
 		return storeProblem(err)

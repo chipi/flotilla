@@ -214,6 +214,28 @@ func TestRetireVersion(t *testing.T) {
 	}
 }
 
+// A routine with recorded versions and no spec (renamed or removed from the fleets): retire takes its live version too.
+func TestRetireVersionOfARemovedRoutine(t *testing.T) {
+	ctx := context.Background()
+	s := versioned(t, "")
+	if _, err := s.Store.EnsureVersions(ctx, "ops/gone", []store.LoadedVersion{{Version: 1, Hash: "h1"}}, "flotillad"); err != nil {
+		t.Fatal(err)
+	}
+	if p := AsProblem(s.RetireVersion(ctx, agentCaller, "test", "ops/gone", 1, "renamed")); p == nil || p.Code != 403 {
+		t.Fatalf("an agent retired: %v", p)
+	}
+	if p := AsProblem(s.RetireVersion(ctx, opCaller, "test", "ops/never", 1, "x")); p == nil || p.Code != 404 {
+		t.Fatalf("no such routine: %v", p)
+	}
+	if err := s.RetireVersion(ctx, opCaller, "test", "ops/gone", 1, "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	vs, _ := s.Store.Versions(ctx, "ops/gone")
+	if len(vs) != 1 || vs[0].State != store.VersionRetired || vs[0].RetiredKind != store.RetiredRemoved {
+		t.Fatalf("ops/gone %+v", vs)
+	}
+}
+
 // Rolling back cancels the rolled-back version's run in flight, withdraws its plans awaiting approval (the case
 // goes back to the acting routine) and binds the previous version again; a plan from it cannot be approved.
 func TestRollbackVersion(t *testing.T) {

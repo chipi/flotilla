@@ -309,6 +309,40 @@ func TestRetire(t *testing.T) {
 	}
 }
 
+// A routine removed from the fleets keeps its rows: RetireRemoved retires each, live and previous too.
+func TestRetireRemoved(t *testing.T) {
+	s, _ := open(t)
+	ctx := context.Background()
+	seed(t, s, 3)
+	if err := s.Promote(ctx, promote(s, 2, "h2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RetireRemoved(ctx, rt, 2, "user:ada", "cli", ""); !errors.Is(err, ErrVersionInvalid) {
+		t.Fatalf("no reason: %v", err)
+	}
+	if err := s.RetireRemoved(ctx, rt, 7, "user:ada", "cli", "x"); !errors.Is(err, ErrNoSuchVersion) {
+		t.Fatalf("unknown: %v", err)
+	}
+	for _, n := range []int{1, 2, 3} {
+		if err := s.RetireRemoved(ctx, rt, n, "user:ada", "cli", "renamed"); err != nil {
+			t.Fatalf("v%d: %v", n, err)
+		}
+	}
+	if got := states(t, s, rt); got != "v1=retired v2=retired v3=retired" {
+		t.Fatalf("states %s", got)
+	}
+	if err := s.RetireRemoved(ctx, rt, 2, "user:ada", "cli", "again"); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("retire twice: %v", err)
+	}
+	vs, _ := s.Versions(ctx, rt)
+	if vs[1].RetiredKind != RetiredRemoved || vs[1].StateWhy != "renamed" {
+		t.Fatalf("v2 %+v", vs[1])
+	}
+	if e := lastVersionEvent(t, s, "version.retire", rt+"@v2"); e.Detail != "renamed" || e.Actor != "user:ada" {
+		t.Fatalf("event %+v", e)
+	}
+}
+
 // One live and one previous version per routine is the schema's, not only the code's.
 func TestOneLiveAndOnePreviousPerRoutine(t *testing.T) {
 	s, _ := open(t)

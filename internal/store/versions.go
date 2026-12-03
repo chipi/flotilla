@@ -33,6 +33,7 @@ const (
 const (
 	RetiredPlain      = "retired"
 	RetiredRolledBack = "rolled_back"
+	RetiredRemoved    = "removed" // the routine has no spec any more (renamed or removed from the fleets)
 )
 
 var (
@@ -633,6 +634,16 @@ func (s *Store) Rollback(ctx context.Context, a RollbackArgs) (RollbackResult, e
 
 // Retire stops a shadow. A live or previous version is moved by promote or roll back, never retired.
 func (s *Store) Retire(ctx context.Context, routine string, version int, actor, via, reason string) error {
+	return s.retire(ctx, routine, version, actor, via, reason, false)
+}
+
+// RetireRemoved retires a version of a routine that no longer has a spec, whatever its state: nothing can promote
+// or roll it back, and its rows stay as its history. The caller checks that the routine is not loaded.
+func (s *Store) RetireRemoved(ctx context.Context, routine string, version int, actor, via, reason string) error {
+	return s.retire(ctx, routine, version, actor, via, reason, true)
+}
+
+func (s *Store) retire(ctx context.Context, routine string, version int, actor, via, reason string, removed bool) error {
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(reason) == "" {
 		return fmt.Errorf("%w: a retire needs who and a reason", ErrVersionInvalid)
 	}
@@ -645,16 +656,18 @@ func (s *Store) Retire(ctx context.Context, routine string, version int, actor, 
 	if err != nil {
 		return err
 	}
-	switch v.State {
-	case VersionShadow:
-	case VersionLive, VersionPrevious:
-		return fmt.Errorf("%w: %s v%d is %s: roll back or promote instead", ErrVersionConflict, routine, version, v.State)
-	default:
+	kind := RetiredPlain
+	switch {
+	case v.State == VersionRetired:
 		return fmt.Errorf("%w: %s v%d is already retired", ErrVersionConflict, routine, version)
+	case removed:
+		kind = RetiredRemoved
+	case v.State != VersionShadow:
+		return fmt.Errorf("%w: %s v%d is %s: roll back or promote instead", ErrVersionConflict, routine, version, v.State)
 	}
 	at := s.now().Format(ts)
 	if _, err := tx.ExecContext(ctx, `UPDATE routine_versions SET state = 'retired', retired_kind = ?, state_by = ?, state_at = ?, state_why = ?
-		WHERE routine = ? AND version = ?`, RetiredPlain, actor, at, reason, routine, version); err != nil {
+		WHERE routine = ? AND version = ?`, kind, actor, at, reason, routine, version); err != nil {
 		return err
 	}
 	if err := addVersionEvent(ctx, tx, at, actor, via, "version.retire", routine, version, reason); err != nil {

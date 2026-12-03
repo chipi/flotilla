@@ -175,9 +175,15 @@ func Check(routines []*spec.Routine, stored []store.RoutineVersion) (Plan, error
 		}
 	}
 	var orphans []string
-	for id := range byRoutine {
-		if !known[id] {
-			orphans = append(orphans, id)
+	for id, rows := range byRoutine {
+		if known[id] {
+			continue
+		}
+		for _, r := range rows {
+			if r.State != store.VersionRetired {
+				orphans = append(orphans, id)
+				break
+			}
 		}
 	}
 	sort.Strings(orphans)
