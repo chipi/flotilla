@@ -158,7 +158,7 @@ nav:
     - "0008 — RFC-0014 steps 1 and 2, the hook and plumbing.call": history/0008-rfc-0014-hook-and-plumbing-call.md
     - "0009 — RFC-0014 case 3 to live reads, the UI pass and the mini's clock": history/0009-rfc-0014-case3-to-live-reads.md
     - "0010 — The operator fleet, blocks and flows, disk and the performance watch": history/0010-operator-fleet-blocks-disk-perf.md
-    - "0011 — One host agent on the X3, homelab and the laptop": history/0011-host-agents-x3-homelab-laptop.md
+    - "0011 — Host agents on three hosts": history/0011-host-agents-x3-homelab-laptop.md
     - From the origin (moved 2026-11-17):
       - Fleet architecture: history/origin/fleet-architecture.md
       - fleetd deploy: history/origin/fleetd-deploy.md

@@ -1,4 +1,4 @@
-# 0011 — One host agent on the X3, homelab and the laptop (2026-12-02 to 03)
+# 0011 — Host agents on three hosts (2026-12-02 to 03)
 
 **Date:** 2026-12-02 to 2026-12-03
 **Operator:** Marko Dragoljevic
