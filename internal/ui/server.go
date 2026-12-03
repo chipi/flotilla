@@ -89,6 +89,7 @@ func (u *Server) Handler() http.Handler {
 	m.Handle("POST /fleets/{fleet}/{action}", u.session(u.fleetAction))
 	m.Handle("GET /hosts", u.session(u.hostsPage))
 	m.Handle("GET /hosts/{name}", u.session(u.hostPage))
+	m.Handle("POST /hosts/{name}/probe", u.session(u.hostProbe))
 	m.Handle("POST /actions/{name}/autonomy", u.session(u.actionAutonomy))
 	m.Handle("POST /freeze", u.session(u.freezeAction(true)))
 	m.Handle("POST /unfreeze", u.session(u.freezeAction(false)))

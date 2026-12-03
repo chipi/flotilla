@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/chipi/flotilla/internal/hostcheck"
 )
@@ -49,4 +51,47 @@ func printHostChecks(w io.Writer, rs []hostcheck.Result) int {
 	}
 	fmt.Fprintf(w, "HOST CHECK PASS: %d hosts\n", len(rs))
 	return 0
+}
+
+// hostProbe is `flotilla host probe NAME ACTION [KEY=VALUE ...]`: one read action on a host for an operator. The output is
+// shown here once; flotillad keeps only its hash. PROBE PASS when the host ran it.
+func hostProbe(host, action string, kvs []string) int {
+	params := map[string]string{}
+	for _, kv := range kvs {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			need(nil, 1, "host probe NAME ACTION [KEY=VALUE ...]")
+		}
+		params[k] = v
+	}
+	httpTimeout = 2 * time.Minute
+	var out struct {
+		ExecutionID string `json:"execution_id"`
+		Status      string `json:"status"`
+		ExitCode    int    `json:"exit_code"`
+		Output      string `json:"output"`
+		OutputSHA   string `json:"output_sha256"`
+		Detail      string `json:"detail"`
+		Error       string `json:"error"`
+	}
+	if err := json.Unmarshal(do("POST", "/v1/hosts/"+host+"/probe", map[string]any{"action": action, "params": params}), &out); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	return printProbe(os.Stdout, host, action, out.ExecutionID, out.Status, out.Detail, out.Output, out.ExitCode)
+}
+
+func printProbe(w io.Writer, host, action, id, status, detail, output string, exit int) int {
+	if output != "" {
+		fmt.Fprintln(w, strings.TrimRight(output, "\n"))
+	}
+	if detail != "" {
+		fmt.Fprintln(w, "detail:", detail)
+	}
+	if status == "done" {
+		fmt.Fprintf(w, "PROBE PASS: %s on %s (execution %s)\n", action, host, id)
+		return 0
+	}
+	fmt.Fprintf(w, "PROBE FAIL: %s on %s (execution %s): %s, exit %d\n", action, host, id, status, exit)
+	return 1
 }

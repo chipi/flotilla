@@ -84,7 +84,9 @@ own proxy (`egress-shadow`), so its requests are in a log apart from the live pr
 - **Checked per layer:** `flotilla host check [NAME]` and the Hosts page give each host a verdict
   for observe, diagnose and act (pass, fail or unknown) with its evidence (RFC-0018 §10). Upgrade
   flotillad before the agents: the agent's hello reports each action's class and its `read_ceiling`,
-  fields an older flotillad refuses.
+  fields an older flotillad refuses. An operator proves the diagnose layer with a probe read
+  (`flotilla host probe NAME ACTION`, or the host's Layers tab): one read action, recorded as an
+  execution with no case and a `host.probe` event; its output is shown once.
 - **Connects out:** the agent opens one connection to flotillad's host endpoint; nothing on the host
   listens. Which network carries it is the installation's choice (a VPN, a private
   network); mutual TLS is required on any of them.

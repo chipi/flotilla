@@ -56,6 +56,9 @@ func (s *Server) RecoverExecutions(ctx context.Context) error {
 	}
 	for _, x := range xs {
 		s.Log.Error("host execution unknown: flotillad stopped before its result", "case", x.CaseID, "host", x.Host, "execution", x.ID)
+		if x.CaseID == "" { // an operator's probe read: no case to escalate
+			continue
+		}
 		if err := s.Store.MoveCase(ctx, x.CaseID, cases.Escalated, cases.ByAct, "", "flotillad",
 			"execution "+x.ID+" on "+x.Host+": unknown (flotillad stopped before its result); the target stays held"); err != nil {
 			s.Log.Error("escalating after an unknown execution", "case", x.CaseID, "err", err)

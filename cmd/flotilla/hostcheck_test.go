@@ -26,3 +26,16 @@ func TestHostCheckPassesOnlyWhenEveryLayerPasses(t *testing.T) {
 		t.Fatalf("no host: %d %s", code, b.String())
 	}
 }
+
+func TestProbePassesOnlyWhenTheHostRanIt(t *testing.T) {
+	var b bytes.Buffer
+	if code := printProbe(&b, "web1", "disk.usage", "probe-1", "done", "", "Filesystem Size\n", 0); code != 0 ||
+		b.String() != "Filesystem Size\nPROBE PASS: disk.usage on web1 (execution probe-1)\n" {
+		t.Fatalf("%d %q", code, b.String())
+	}
+	b.Reset()
+	if code := printProbe(&b, "web1", "disk.usage", "probe-2", "refused", "read_ceiling off", "", 0); code != 1 ||
+		!strings.Contains(b.String(), "PROBE FAIL: disk.usage on web1 (execution probe-2): refused") || !strings.Contains(b.String(), "read_ceiling off") {
+		t.Fatalf("%d %q", code, b.String())
+	}
+}

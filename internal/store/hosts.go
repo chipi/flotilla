@@ -292,6 +292,14 @@ func (s *Store) StartHostRead(ctx context.Context, x HostExecution, max int) err
 	return tx.Commit()
 }
 
+// StartHostProbe records an operator's probe read as sent (RFC-0018 §10): no case and no plan; the host's own
+// hourly limit bounds how many run.
+func (s *Store) StartHostProbe(ctx context.Context, x HostExecution) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO host_executions (id, case_id, plan_id, host, action, approved, envelope, status, sent_at)
+		VALUES (?, '', 0, ?, ?, 'read', ?, ?, ?)`, x.ID, x.Host, x.Action, x.Envelope, ExecSent, s.now().Format(ts))
+	return err
+}
+
 // EndHostExecution records what came back (or that nothing could be sent).
 func (s *Store) EndHostExecution(ctx context.Context, id, status string, exitCode int, outputSHA, detail, chainHead string) error {
 	var ended any

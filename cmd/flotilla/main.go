@@ -29,6 +29,7 @@
 //	flotilla host list | enrolment NAME | revoke NAME     (operator: host agents; the token is shown once)
 //	flotilla host audit NAME --log FILE                (the host's audit log against flotillad's record)
 //	flotilla host check [NAME]                         (each host's observe, diagnose and act verdicts; RFC-0018 §10)
+//	flotilla host probe NAME ACTION [K=V ...]          (operator: one read action on a host, shown once; RFC-0018 §10)
 //	flotilla ca root DIR                               (offline: the host agents' root CA, kept by the operator)
 //	flotilla ca intermediate ROOTDIR OUTDIR            (offline: the intermediate for flotillad's secrets volume)
 //	flotilla ca signing-key DIR ID                     (offline: the execution-signing key; prints the hosts' line)
@@ -394,6 +395,9 @@ func hostCmd(args []string) {
 			name = args[1]
 		}
 		os.Exit(hostCheck(name))
+	case "probe":
+		need(args, 3, "host probe NAME ACTION [KEY=VALUE ...]   (operator: one read action, to prove the diagnose layer)")
+		os.Exit(hostProbe(args[1], args[2], args[3:]))
 	case "audit":
 		logPath := flagValue(&args, "--log")
 		need(args, 2, "host audit NAME --log FILE   (FILE: the host's audit log, fetched over SSH)")
@@ -402,7 +406,7 @@ func hostCmd(args []string) {
 		}
 		os.Exit(hostAudit(args[1], logPath))
 	default:
-		need(nil, 1, "host list | host check [NAME] | host enrolment NAME | host revoke NAME | host audit NAME --log FILE")
+		need(nil, 1, "host list | host check [NAME] | host probe NAME ACTION | host enrolment NAME | host revoke NAME | host audit NAME --log FILE")
 	}
 }
 
@@ -619,6 +623,9 @@ func token() string {
 	return strings.TrimSpace(string(b))
 }
 
+// httpTimeout bounds a call; a probe read waits longer (the host's read may take up to readWait, 90 s).
+var httpTimeout = 30 * time.Second
+
 func do(method, path string, body any) []byte {
 	var rd io.Reader
 	if body != nil {
@@ -628,7 +635,7 @@ func do(method, path string, body any) []byte {
 	req, _ := http.NewRequest(method, base()+path, rd)
 	req.Header.Set("Authorization", "Bearer "+token())
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: httpTimeout}).Do(req)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

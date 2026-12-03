@@ -43,6 +43,16 @@
   {{end}}
 
   {{if eq .Tab "check"}}
+  {{with .Probe}}<section class="card" id="probe" aria-labelledby="probe-h">
+    <h2 id="probe-h">Probe read <span class="{{chip (print .Status)}}">{{.Status}}</span></h2>
+    <p class="sub">Execution <span class="exact">{{.ExecutionID}}</span>{{if .ExitCode}}, exit {{.ExitCode}}{{end}}{{if .Detail}}: {{.Detail}}{{end}}. Shown once: flotillad keeps only the output's hash{{if .OutputSHA}} (<span class="exact">{{short .OutputSHA 16}}</span>){{end}}.</p>
+    {{if .Output}}<pre class="log">{{.Output}}</pre>{{end}}
+  </section>{{end}}
+  {{if and $.CanAct .ReadActions}}<section class="card" aria-labelledby="probe-actions">
+    <h2 id="probe-actions">Probe a read</h2>
+    <p class="sub">Runs one read action on {{$h.Name}} now, as a case's investigate step would; the host decides as for any read (its read_ceiling, its allowlist, its hourly limit). It is recorded as an execution with no case and a host.probe event.</p>
+    <div class="actions">{{range .ReadActions}}<form method="post" action="/hosts/{{$h.Name}}/probe" class="inline">{{template "csrf" $.CSRF}}<input type="hidden" name="action" value="{{.}}"><button class="btn" type="submit">{{.}}</button></form>{{end}}</div>
+  </section>{{end}}
   {{with $h.Check}}{{range .Layers}}<section class="card" id="{{.Name}}" aria-labelledby="layer-{{.Name}}">
     <h2 id="layer-{{.Name}}">{{.Name}} <span class="{{chip (print .Verdict)}}">{{.Verdict}}</span></h2>
     <ul>{{range .Evidence}}<li><span class="{{chip (print .Verdict)}} chip--small">{{.Verdict}}</span> {{.Text}}</li>{{end}}</ul>

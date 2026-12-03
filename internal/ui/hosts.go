@@ -187,6 +187,9 @@ type hostData struct {
 	CHeads     []thCell
 	ContAll    int
 	Clock      func(string) string
+	// RFC-0018 §10: the read actions the agent reported, each a probe button on the Layers tab, and a probe's result
+	ReadActions []string
+	Probe       *api.HostReadResult
 	// the agent's own lines, as flotillad logged them on arrival ("host log"), from VictoriaLogs
 	Level   string
 	Levels  []pillLink
@@ -195,6 +198,11 @@ type hostData struct {
 }
 
 func (u *Server) hostPage(w http.ResponseWriter, r *http.Request, s *store.Session, sid string) {
+	u.renderHost(w, r, s, r.URL.Query().Get("tab"), nil)
+}
+
+// renderHost is a host's page; probe is a probe read's result, shown on its Layers tab once (the POST's own answer, never a URL).
+func (u *Server) renderHost(w http.ResponseWriter, r *http.Request, s *store.Session, tab string, probe *api.HostReadResult) {
 	rows, err := u.hostRows(r)
 	if err != nil {
 		http.Error(w, "hosts failed", 500)
@@ -210,14 +218,13 @@ func (u *Server) hostPage(w http.ResponseWriter, r *http.Request, s *store.Sessi
 		http.NotFound(w, r)
 		return
 	}
-	tab := r.URL.Query().Get("tab")
 	switch tab {
 	case "agent", "exec", "logs", "check":
 	default:
 		tab = "over"
 	}
 	base := "/hosts/" + row.Name
-	d := hostData{Row: *row, Tab: tab}
+	d := hostData{Row: *row, Tab: tab, Probe: probe, ReadActions: readActions(row.Allowlist)}
 	for _, p := range [][2]string{{"over", "Observability"}, {"check", "Layers"}, {"agent", "Host agent and allowlist"}, {"exec", "Executions"}, {"logs", "Logs"}} {
 		href := base
 		if p[0] != "over" {
@@ -372,4 +379,33 @@ func (u *Server) hostCommand(ctx context.Context, host, action string) string {
 		}
 	}
 	return ""
+}
+
+// readActions are the actions the agent reported as reads, the ones a probe may name.
+func readActions(allowlist string) []string {
+	var as []hostwire.AllowedAction
+	if json.Unmarshal([]byte(allowlist), &as) != nil {
+		return nil
+	}
+	var out []string
+	for _, a := range as {
+		if a.Class == "read" {
+			out = append(out, a.Name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// hostProbe runs an operator's probe read and shows its output on the Layers tab in this answer only; a refusal goes back
+// to the tab as an error.
+func (u *Server) hostProbe(w http.ResponseWriter, r *http.Request, s *store.Session, sid string) {
+	name := r.PathValue("name")
+	res, err := u.API.HostProbe(r.Context(), caller(s), "ui", name, api.HostReadRequest{Action: r.PostFormValue("action")})
+	if err != nil {
+		done(w, r, "/hosts/"+name+"?tab=check", err, "")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	u.renderHost(w, r, s, "check", &res)
 }

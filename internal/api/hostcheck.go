@@ -21,6 +21,7 @@ import (
 func (s *Server) hostCheckRoutes(m *http.ServeMux) {
 	m.Handle("GET /v1/hosts/check", s.auth(ActRead, s.hostChecks))
 	m.Handle("GET /v1/hosts/{name}/check", s.auth(ActRead, s.hostCheck))
+	m.Handle("POST /v1/hosts/{name}/probe", s.auth(ActHosts, s.hostProbe))
 }
 
 // HostChecks checks every enrolled, unrevoked host, or only name when it is not "".
