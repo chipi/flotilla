@@ -443,7 +443,10 @@ is not set up: the deploy go is the gate today.
 **Not covered.** Remote worker links run in containers and follow `FLOTILLA_TAG` in their
 machine's remote stack (deploy/remote/README.md), not this. A darwin build cross-compiled on Linux
 runs under launchd as root with Go's ad-hoc signature, which the macOS hosts already run today;
-the e2e proves the update on Linux only.
+the e2e proves the update on Linux only. The self-update path on macOS has not run in production
+yet: no macOS host has updated itself from a flotillad's signed build, so the launchd restart and
+the wait for the old agent to unload are untested outside the deploy script's own tests. Until one
+has, `version_behind` (RFC-0018 §10) is how a macOS agent left behind shows up.
 
 ## References
 

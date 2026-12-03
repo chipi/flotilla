@@ -222,3 +222,31 @@ func TestShadowLoggerMarksEveryLineAndKeepsTheLevel(t *testing.T) {
 		t.Fatalf("the live logger is not marked: %s", buf.String())
 	}
 }
+
+// flotilla_host_check is one sample per host and layer, pushed as given.
+func TestHostCheckGauge(t *testing.T) {
+	var body string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+	}))
+	defer ts.Close()
+	p := &Pusher{URL: ts.URL, Env: "operations", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	p.HostChecks([]Series{
+		{Labels: map[string]string{"host": "web1", "layer": "all"}, V: 1},
+		{Labels: map[string]string{"host": "web1", "layer": "diagnose"}, V: -1},
+	})
+	for _, want := range []string{
+		`flotilla_host_check{environment="operations",host="web1",layer="all",service="flotillad"} 1`,
+		`flotilla_host_check{environment="operations",host="web1",layer="diagnose",service="flotillad"} -1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %s in:\n%s", want, body)
+		}
+	}
+	body = ""
+	p.HostChecks(nil)
+	if body != "" {
+		t.Errorf("nothing to push, pushed %q", body)
+	}
+}

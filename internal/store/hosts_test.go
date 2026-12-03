@@ -132,3 +132,39 @@ func TestRenewHost(t *testing.T) {
 		t.Fatalf("a revoked host renewing: %v", err)
 	}
 }
+
+// RFC-0018 §10: when a host's last read ended, whatever started it; a read in flight, never sent, or a write says nothing.
+func TestLastHostRead(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+	clock := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return clock }
+	if _, ok, err := s.LastHostRead(ctx, "web1"); err != nil || ok {
+		t.Fatalf("no read yet: %v %v", ok, err)
+	}
+	start := func(id string, by time.Duration) {
+		clock = clock.Add(by)
+		if err := s.StartHostProbe(ctx, HostExecution{ID: id, Host: "web1", Action: "host.uptime", Envelope: []byte("x")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("read-1", 0)
+	if _, ok, _ := s.LastHostRead(ctx, "web1"); ok {
+		t.Fatal("a read still in flight counted")
+	}
+	s.EndHostExecution(ctx, "read-1", ExecNotSent, 0, "", "not connected", "")
+	if _, ok, _ := s.LastHostRead(ctx, "web1"); ok {
+		t.Fatal("a read never sent counted")
+	}
+	start("read-2", time.Minute)
+	s.EndHostExecution(ctx, "read-2", "denied", 0, "", "read_ceiling is off", "")
+	start("probe-1", time.Hour)
+	s.EndHostExecution(ctx, "probe-1", "done", 0, "", "", "")
+	at, ok, err := s.LastHostRead(ctx, "web1")
+	if err != nil || !ok || !at.Equal(clock) {
+		t.Fatalf("the newest ended read is the probe's: %v %v %v", at, ok, err)
+	}
+	if _, ok, _ := s.LastHostRead(ctx, "web2"); ok {
+		t.Fatal("another host's read counted")
+	}
+}

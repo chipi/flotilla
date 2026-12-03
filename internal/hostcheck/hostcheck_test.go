@@ -212,3 +212,79 @@ func TestAnOlderAgentIsJudgedFromWhatFlotilladHolds(t *testing.T) {
 		t.Errorf("no read: %s %+v", d.Verdict, d.Evidence)
 	}
 }
+
+// asleep is an intermittent host whose agent dropped `ago` ago, with its last sample and read from just before.
+func asleep(ago time.Duration) Inputs {
+	in := healthy()
+	in.Intermittent = true
+	in.Host.Connected = false
+	in.Host.LastContact = at(ago)
+	in.Observe.Age = ago + time.Minute
+	in.Executions[1].SentAt = at(ago + time.Hour)
+	return in
+}
+
+func TestAnIntermittentHostThatIsAsleepIsJudgedAsOfItsLastContact(t *testing.T) {
+	in := asleep(30 * time.Hour)
+	r := Check(in)
+	if r.Verdict != Pass {
+		t.Fatalf("overall %s: %+v", r.Verdict, r.Layers)
+	}
+	d := layer(t, r, Diagnose)
+	if !has(d, Pass, "offline (intermittent) since "+in.Host.LastContact) {
+		t.Errorf("connected line: %+v", d.Evidence)
+	}
+	if o := layer(t, r, Observe); !has(o, Pass, "1m0s old") {
+		t.Errorf("observe is measured from the last contact: %+v", o.Evidence)
+	}
+}
+
+func TestAnIntermittentHostThatIsNotAsleepIsJudgedLikeAnyOther(t *testing.T) {
+	in := healthy()
+	in.Intermittent = true
+	in.Executions[1].SentAt = at(25 * time.Hour)
+	if d := layer(t, Check(in), Diagnose); d.Verdict != Unknown {
+		t.Errorf("a connected intermittent host with a 25h-old read: %s, want unknown", d.Verdict)
+	}
+	in = asleep(time.Hour)
+	in.Host.Connected = true
+	in.Observe.Age = 6 * time.Minute
+	if o := layer(t, Check(in), Observe); o.Verdict != Fail {
+		t.Errorf("a connected intermittent host with a stale sample: %s, want fail", o.Verdict)
+	}
+}
+
+func TestAnIntermittentHostOfflineLongerThanTheMaxFails(t *testing.T) {
+	in := asleep(8 * 24 * time.Hour)
+	r := Check(in)
+	if d := layer(t, r, Diagnose); d.Verdict != Fail || !has(d, Fail, "offline (intermittent) for over 7d") {
+		t.Errorf("%s: %+v", d.Verdict, d.Evidence)
+	}
+	in = asleep(3 * 24 * time.Hour)
+	in.OfflineMax = 48 * time.Hour
+	if d := layer(t, Check(in), Diagnose); !has(d, Fail, "offline (intermittent) for over 2d") {
+		t.Errorf("a configured max: %+v", d.Evidence)
+	}
+}
+
+func TestAHostThatIsNotIntermittentFailsWhenNotConnected(t *testing.T) {
+	in := asleep(time.Hour)
+	in.Intermittent = false
+	if d := layer(t, Check(in), Diagnose); !has(d, Fail, "not connected") {
+		t.Errorf("%+v", d.Evidence)
+	}
+}
+
+func TestTheReadWindowIsConfigurable(t *testing.T) {
+	in := healthy()
+	in.Executions[1].SentAt = at(2 * time.Hour)
+	in.ReadWithin = time.Hour
+	if d := layer(t, Check(in), Diagnose); d.Verdict != Unknown || !has(d, Unknown, "over 1h old") {
+		t.Errorf("a 1h window and a 2h-old read: %s %+v", d.Verdict, d.Evidence)
+	}
+	in.ReadWithin = 72 * time.Hour
+	in.Executions[1].SentAt = at(48 * time.Hour)
+	if d := layer(t, Check(in), Diagnose); d.Verdict != Pass {
+		t.Errorf("a 72h window and a 48h-old read: %s %+v", d.Verdict, d.Evidence)
+	}
+}

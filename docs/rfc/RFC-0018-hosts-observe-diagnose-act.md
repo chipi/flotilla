@@ -180,7 +180,7 @@ taken. `unknown` is never shown as a pass.
 | Layer | Passes when | Evidence |
 | --- | --- | --- |
 | Observe | the host's metrics instance (flotillad.yaml `host_metrics`) has a `node_filesystem_avail_bytes` sample newer than 5 minutes; a host with no instance, or no metrics URL, is `unknown` | the newest sample's age |
-| Diagnose | the agent is connected; its certificate has more than 7 days left; its `read_ceiling` is `auto`; every read an enabled routine declares (`HOST_READS`) that this host lists is a `read` action; the host's last read (a case's or a probe's) succeeded within 24 hours, else `unknown` | the connection fields, each declared read against the allowlist, the last read's execution id |
+| Diagnose | the agent is connected; its certificate has more than 7 days left; its `read_ceiling` is `auto`; every read an enabled routine declares (`HOST_READS`) that this host lists is a `read` action; the host's last read (a case's, a probe's or flotillad's scheduled one) succeeded within `host_read_within` (24 hours), else `unknown` | the connection fields, each declared read against the allowlist, the last read's execution id |
 | Act | every write action on the host's allowlist has no failed last execution; an action never run is listed, not failed | each write action with its last execution's status and time |
 
 The agent's hello gains each action's class and the host's `read_ceiling` (an added field: flotillad
@@ -204,6 +204,41 @@ is listed, not judged.
 - **Reported:** the Hosts page shows the three verdicts per host, each linking to its evidence, and
   a probe button per read action. `flotilla host check` prints the same, one line per layer, and
   ends `HOST CHECK PASS` or `HOST CHECK FAIL` (an `unknown` is not a pass).
+
+**Amended 2026-12-03 (scheduled reads, intermittent hosts, a gauge).** The 24-hour window above
+made a host's diagnose layer `unknown` a day after the last probe, since nothing ran reads on a
+clock, and made a laptop that sleeps fail for sleeping. Four changes:
+
+- **A third read source: flotillad's scheduled read.** For each enrolled, unrevoked, connected host
+  (never a remote worker's link), flotillad runs one read when the host's newest read with a result,
+  from any source, is older than `host_read_interval` (default 1h; above 0 and at most
+  `host_read_within`). It looks every minute and at once when a host connects, so a host that wakes
+  is read promptly and never more than once per interval; a flotillad restart sends at most one per
+  host. The action is the first `read` on the host's reported allowlist whose argv takes no
+  parameter, `host.uptime` first; a host with none is not read and flotillad logs a WARN, once. It is
+  signed as a read, like the probe (same key, same link, `read-` execution ids), and the host decides
+  as it does for any read. Its actor is `flotillad`, not an operator: no API route, MCP tool or
+  agent reaches it. The ledger gets a `host.read` event (actor `flotillad`) only when the outcome
+  changes for a host (its first result since the start, or a move between ok and not ok), not every
+  hour; every read is still an execution.
+- **Configurable windows.** The 24 hours become `host_read_within` (default 24h).
+- **Intermittent hosts.** A host named in `hosts_intermittent` (a laptop; a remote worker's link is
+  marked `intermittent: true` on the worker instead) never raises `not_connected`, and while it is
+  not connected the check judges it as of its last contact: the connection line passes as
+  `offline (intermittent) since <last contact>`, the newest sample's age and the last read's age are
+  measured from that contact and not from now, and a read from before the sleep still counts. Offline
+  longer than `host_offline_max` (default 7d) the line fails as `offline (intermittent) for over 7d`.
+  A connected intermittent host is judged like any other. The certificate is still judged as of now.
+- **A gauge.** flotillad pushes `flotilla_host_check{host,layer}` every five minutes, from the same
+  code as the API (layer `all`, `observe`, `diagnose` or `act`; 1 pass, 0 fail, -1 unknown; revoked
+  and unenrolled hosts and worker links are not exported).
+
+A fifth host alert goes with them (ADR-0006 §10): `version_behind`, raised at ERROR for a connected
+agent that runs another version than flotillad for more than 15 minutes (counted from its connection
+or flotillad's start, the later) while flotillad carries a signed agent build. flotillad does not know
+an agent's platform, so any signed build counts. It clears when the versions match; an intermittent
+host that is offline is not connected and not judged. `flotillad -check` names the platforms it
+carries signed builds for, and `deploy.sh` refuses an image whose `-check` says it has none.
 
 **What a pass does not prove.** Observe passing does not prove a monitor would open a case: no host
 is below a threshold on the day of the check. That is proven by a drill (a recorded case at

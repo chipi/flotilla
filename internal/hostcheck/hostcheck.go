@@ -33,8 +33,10 @@ const (
 	FreshFor = 5 * time.Minute
 	// CertMargin is the least a certificate may have left; the agent renews well before it.
 	CertMargin = 7 * 24 * time.Hour
-	// ReadWithin is how recent the last read must be to count for diagnose.
-	ReadWithin = 24 * time.Hour
+	// DefaultReadWithin is how recent the last read must be to count for diagnose (flotillad.yaml host_read_within).
+	DefaultReadWithin = 24 * time.Hour
+	// DefaultOfflineMax is how long an intermittent host may stay offline before that fails (host_offline_max).
+	DefaultOfflineMax = 7 * 24 * time.Hour
 	// Metric is the series observe looks for: the one the disk monitor reads.
 	Metric = "node_filesystem_avail_bytes"
 )
@@ -73,6 +75,12 @@ type Inputs struct {
 	Writes     map[string]bool       // flotillad's registry: the actions it plans as writes
 	Observe    Observation
 	Now        time.Time
+	// ReadWithin is how recent the last read must be (flotillad.yaml host_read_within); 0 is DefaultReadWithin.
+	ReadWithin time.Duration
+	// Intermittent is a host whose machine sleeps (flotillad.yaml hosts_intermittent): while it is not connected it is judged as
+	// of its last contact, until OfflineMax (host_offline_max; 0 is DefaultOfflineMax) has passed since.
+	Intermittent bool
+	OfflineMax   time.Duration
 }
 
 func Check(in Inputs) Result {
@@ -121,10 +129,20 @@ func observe(in Inputs) Layer {
 		l = Line{Unknown, "the metrics query for " + o.Instance + " failed: " + o.Err}
 	case !o.Found:
 		l = Line{Fail, fmt.Sprintf("no %s sample for instance %s", Metric, o.Instance)}
-	case o.Age > FreshFor:
-		l = Line{Fail, fmt.Sprintf("the newest %s sample of %s is %s old (over %s)", Metric, o.Instance, o.Age.Round(time.Second), FreshFor)}
 	default:
-		l = Line{Pass, fmt.Sprintf("the newest %s sample of %s is %s old", Metric, o.Instance, o.Age.Round(time.Second))}
+		age, as := o.Age, ""
+		if since, off := offlineSince(in); off {
+			// the sample's age was taken now; an asleep host's is what it was when it last spoke
+			if age -= in.Now.Sub(since); age < 0 {
+				age = 0
+			}
+			as = " (as of its last contact)"
+		}
+		if age > FreshFor {
+			l = Line{Fail, fmt.Sprintf("the newest %s sample of %s is %s old%s (over %s)", Metric, o.Instance, age.Round(time.Second), as, FreshFor)}
+		} else {
+			l = Line{Pass, fmt.Sprintf("the newest %s sample of %s is %s old%s", Metric, o.Instance, age.Round(time.Second), as)}
+		}
 	}
 	return decided(Observe, []Line{l})
 }
@@ -160,7 +178,13 @@ func diagnose(in Inputs) Layer {
 	case h.EnrolledAt == nil:
 		ls = append(ls, Line{Fail, "not enrolled"})
 	case !h.Connected:
-		ls = append(ls, Line{Fail, "the agent is not connected (last contact " + h.LastContact + ")"})
+		if since, off := offlineSince(in); !off {
+			ls = append(ls, Line{Fail, "the agent is not connected (last contact " + h.LastContact + ")"})
+		} else if in.Now.Sub(since) > in.offlineMax() {
+			ls = append(ls, Line{Fail, "offline (intermittent) for over " + span(in.offlineMax())})
+		} else {
+			ls = append(ls, Line{Pass, "offline (intermittent) since " + h.LastContact})
+		}
 	default:
 		ls = append(ls, Line{Pass, "connected, version " + h.Version + ", last contact " + h.LastContact})
 	}
@@ -181,7 +205,7 @@ func diagnose(in Inputs) Layer {
 		// an agent older than RFC-0018 §10 does not report it; a read it ran shows it the way the report would
 		ls = append(ls, Line{Pass, "the agent does not report its read_ceiling; the last read ran, so this host runs reads"})
 	default:
-		ls = append(ls, Line{Unknown, "the agent does not report its read_ceiling, and no read ran in the last day to show it"})
+		ls = append(ls, Line{Unknown, "the agent does not report its read_ceiling, and no read ran within " + span(in.readWithin()) + " to show it"})
 	}
 	ls = append(ls, declaredReads(in)...)
 	ls = append(ls, last)
@@ -227,9 +251,13 @@ func lastRead(in Inputs) Line {
 		if x.Approved != "read" || !ended(x) {
 			continue
 		}
+		ref := in.Now
+		if since, off := offlineSince(in); off {
+			ref = since
+		}
 		t, ok := parseTime(x.SentAt)
-		if !ok || in.Now.Sub(t) > ReadWithin {
-			return Line{Unknown, fmt.Sprintf("the last read (%s %s, %s) is over 24h old", x.Action, x.ID, x.SentAt)}
+		if !ok || ref.Sub(t) > in.readWithin() {
+			return Line{Unknown, fmt.Sprintf("the last read (%s %s, %s) is over %s old", x.Action, x.ID, x.SentAt, span(in.readWithin()))}
 		}
 		if x.Status != hostexec.Done {
 			return Line{Fail, fmt.Sprintf("the last read (%s %s, %s) ended %s: %s", x.Action, x.ID, x.SentAt, x.Status, x.Detail)}

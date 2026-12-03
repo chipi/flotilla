@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -171,6 +172,10 @@ type Server struct {
 	// VictoriaMetrics (vm_url) and each host's metrics instance (host_metrics), for the host check's observe layer (RFC-0018 §10).
 	MetricsURL  string
 	HostMetrics map[string]string
+	// The host check's windows (flotillad.yaml host_read_within, host_offline_max; 0 is the default) and the hosts it judges as of their last
+	// contact while offline (hosts_intermittent, RFC-0018 §10).
+	HostReadWithin, HostOfflineMax time.Duration
+	HostsIntermittent              map[string]bool
 }
 
 type ctxKey struct{}

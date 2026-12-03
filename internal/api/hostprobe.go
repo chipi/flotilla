@@ -98,22 +98,45 @@ func (s *Server) HostProbe(ctx context.Context, c Caller, via, host string, req 
 			return zero, problem(404, "%s lists no action %s", host, req.Action)
 		}
 	}
+	out, err := s.sendHostRead(ctx, host, req.Action, req.Params, "probe-")
+	if err != nil {
+		return zero, err
+	}
+	id := out.ExecutionID
+	detail := fmt.Sprintf("probe read %s on %s (execution %s): %s", req.Action, host, id, out.Status)
+	if out.OutputSHA != "" {
+		detail += ", output sha256 " + out.OutputSHA
+	}
+	if out.Detail != "" {
+		detail += ": " + out.Detail
+	}
+	if err := s.Store.Event(ctx, c.Name, via, "host.probe", "host:"+host, detail); err != nil {
+		s.Log.Error("host probe: recording the event", "host", host, "execution", id, "err", err)
+		return zero, fmt.Errorf("the probe ran (execution %s: %s) but could not be recorded: %w", id, out.Status, err)
+	}
+	s.Log.Info("host probe", "host", host, "action", req.Action, "execution", id, "status", out.Status, "by", c.Name)
+	return out, nil
+}
+
+// sendHostRead is what a read is, whoever asks for it: signed as a read (the host decides as it does for any read), recorded as an
+// execution with no case and a host, sent on the link, and its result recorded. The caller has checked who may ask and what it asks for.
+func (s *Server) sendHostRead(ctx context.Context, host, action string, params map[string]string, idPrefix string) (HostReadResult, error) {
+	var zero HostReadResult
 	rnd := make([]byte, 6)
 	if _, err := rand.Read(rnd); err != nil {
 		return zero, err
 	}
-	id := "probe-" + hex.EncodeToString(rnd)
+	id := idPrefix + hex.EncodeToString(rnd)
 	now := time.Now().UTC()
-	params := req.Params
 	if params == nil {
 		params = map[string]string{}
 	}
-	raw, err := envelope.Sign(s.Exec.Key, s.Exec.KeyID, envelope.Execution{ID: id, Host: host, Action: req.Action,
+	raw, err := envelope.Sign(s.Exec.Key, s.Exec.KeyID, envelope.Execution{ID: id, Host: host, Action: action,
 		Params: params, Approved: envelope.ApprovedRead, SignedAt: now, ExpiresAt: now.Add(ExecutionValidity)})
 	if err != nil {
 		return zero, err
 	}
-	if err := s.Store.StartHostProbe(ctx, store.HostExecution{ID: id, Host: host, Action: req.Action, Envelope: raw}); err != nil {
+	if err := s.Store.StartHostProbe(ctx, store.HostExecution{ID: id, Host: host, Action: action, Envelope: raw}); err != nil {
 		return zero, err
 	}
 	out := HostReadResult{ExecutionID: id, Host: host}
@@ -129,17 +152,5 @@ func (s *Server) HostProbe(ctx context.Context, c Caller, via, host string, req 
 		s.Store.EndHostExecution(ctx, id, r.Status, r.ExitCode, r.OutputSHA, r.Detail, r.ChainHead)
 		out.Status, out.ExitCode, out.Output, out.OutputSHA, out.Detail = r.Status, r.ExitCode, r.Output, r.OutputSHA, r.Detail
 	}
-	detail := fmt.Sprintf("probe read %s on %s (execution %s): %s", req.Action, host, id, out.Status)
-	if out.OutputSHA != "" {
-		detail += ", output sha256 " + out.OutputSHA
-	}
-	if out.Detail != "" {
-		detail += ": " + out.Detail
-	}
-	if err := s.Store.Event(ctx, c.Name, via, "host.probe", "host:"+host, detail); err != nil {
-		s.Log.Error("host probe: recording the event", "host", host, "execution", id, "err", err)
-		return zero, fmt.Errorf("the probe ran (execution %s: %s) but could not be recorded: %w", id, out.Status, err)
-	}
-	s.Log.Info("host probe", "host", host, "action", req.Action, "execution", id, "status", out.Status, "by", c.Name)
 	return out, nil
 }

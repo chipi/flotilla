@@ -367,3 +367,19 @@ func (s *Store) RecoverHostExecutions(ctx context.Context) ([]HostExecution, err
 	}
 	return xs, nil
 }
+
+// LastHostRead is when the host's newest read that has a result was sent, whoever asked (a case, an operator's probe, flotillad's
+// schedule): one in flight or never sent says nothing about the host. False when there is none.
+func (s *Store) LastHostRead(ctx context.Context, host string) (time.Time, bool, error) {
+	var sent string
+	err := s.rdb.QueryRowContext(ctx, `SELECT sent_at FROM host_executions WHERE host = ? AND approved = 'read' AND status NOT IN (?, ?)
+		ORDER BY sent_at DESC LIMIT 1`, host, ExecSent, ExecNotSent).Scan(&sent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	t, err := time.Parse(ts, sent)
+	return t, err == nil, err
+}

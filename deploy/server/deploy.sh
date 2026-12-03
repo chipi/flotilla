@@ -239,6 +239,12 @@ if ! grep -q "^CHECK PASS" <<<"$OUT"; then
     die "flotillad -check failed for $TAG (nothing was stopped)$(grep -q 'newer than this flotillad' <<<"$OUT" && echo ": the store is newer than $TAG runs; deploy.sh --rollback restores a snapshot")"
   fi
 fi
+# The host agents update themselves from flotillad's signed build: an image built without the release key would leave them at their old
+# version for good. A tag whose -check says nothing about builds (older than this line) is not refused; a rollback is not either.
+if [ "$EVENT" != rollback ] && grep -q "^host agent builds: no signed agent builds" <<<"$OUT"; then
+  restore_checkout
+  die "$TAG carries no signed host agent builds (its image was built without the release key): the host agents could not update from it (nothing was stopped)"
+fi
 # The newest schema $TAG accepts: from its -check's refusal, or, for a tag whose -check does not look at the
 # store (older than this check), from the schema steps in its source.
 LIMIT="$(sed -n 's/.*newer than this flotillad (\([0-9][0-9]*\)).*/\1/p' <<<"$OUT" | head -1)"

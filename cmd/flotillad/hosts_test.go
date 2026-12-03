@@ -13,6 +13,7 @@ import (
 
 	"github.com/chipi/flotilla/internal/hostalert"
 	"github.com/chipi/flotilla/internal/hostca"
+	"github.com/chipi/flotilla/internal/hostcheck"
 	"github.com/chipi/flotilla/internal/hostlink"
 	"github.com/chipi/flotilla/internal/store"
 )
@@ -140,9 +141,87 @@ func TestWatchHostsSkipsIntermittentNotConnected(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
-	watchHosts(ctx, st, &hostalert.Watcher{}, time.Now().Add(time.Hour), map[string]bool{"w-bugfix-omarchy": true}, log)
+	watchHosts(ctx, st, &hostalert.Watcher{}, time.Now().Add(time.Hour), hostLimits(map[string]bool{"w-bugfix-omarchy": true}, "dev", "", time.Now()), log)
 	out := buf.String()
 	if !strings.Contains(out, "host=w-ops-server kind=not_connected") || strings.Contains(out, "w-bugfix-omarchy") {
 		t.Fatalf("alerts logged:\n%s", out)
+	}
+}
+
+// flotilla_host_check: one sample per host for the whole check and one per layer; pass 1, fail 0, unknown -1.
+func TestHostCheckSamples(t *testing.T) {
+	rs := []hostcheck.Result{{Host: "web1", Verdict: hostcheck.Unknown, Layers: []hostcheck.Layer{
+		{Name: hostcheck.Observe, Verdict: hostcheck.Pass}, {Name: hostcheck.Diagnose, Verdict: hostcheck.Unknown}, {Name: hostcheck.Act, Verdict: hostcheck.Fail}}}}
+	got := map[string]float64{}
+	for _, s := range hostCheckSamples(rs) {
+		got[s.Labels["host"]+"/"+s.Labels["layer"]] = s.V
+	}
+	want := map[string]float64{"web1/all": -1, "web1/observe": 1, "web1/diagnose": -1, "web1/act": 0}
+	if len(got) != len(want) {
+		t.Fatalf("%v", got)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v, want %v", k, got[k], v)
+		}
+	}
+}
+
+func signedDir(t *testing.T, names ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// -check names the platforms the image carries a signed agent build for, so a deploy of an image built without the release key is refused.
+func TestSignedPlatforms(t *testing.T) {
+	dir := signedDir(t, "flotilla-host-linux-amd64", "flotilla-host-linux-amd64.sig", "flotilla-host-darwin-arm64.sig", "flotilla-host-linux-arm64")
+	if got := signedPlatforms(dir); strings.Join(got, " ") != "darwin/arm64 linux/amd64" {
+		t.Fatalf("only a build with a signature counts: %v", got)
+	}
+	if l := signedBuildsLine(dir); l != "host agent builds: signed for darwin/arm64, linux/amd64" {
+		t.Fatalf("%q", l)
+	}
+	for _, d := range []string{signedDir(t), filepath.Join(t.TempDir(), "missing")} {
+		if l := signedBuildsLine(d); l != "host agent builds: no signed agent builds (this image cannot update a host agent)" {
+			t.Fatalf("%q", l)
+		}
+	}
+}
+
+// The limits flotillad hands the alert watch: its own version and whether it carries signed builds, which version_behind needs.
+func TestWatchHostsRaisesVersionBehind(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "flotilla.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.AddEnrolment(ctx, "web1", "tok", "test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Enrol(ctx, "web1", "tok", func() (string, time.Time, error) { return "cert", time.Now().Add(90 * 24 * time.Hour), nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordHostContact(ctx, store.HostContact{Host: "web1", Connected: true, Version: "sha-1111111", ConnectedAt: time.Now(), LastContact: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	lim := hostLimits(nil, "sha-2222222", signedDir(t, "flotilla-host-linux-amd64.sig"), time.Now().Add(-time.Hour))
+	watchHosts(ctx, st, &hostalert.Watcher{}, time.Now().Add(20*time.Minute), lim, log)
+	if out := buf.String(); !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "host=web1 kind=version_behind") {
+		t.Fatalf("alerts logged:\n%s", out)
+	}
+	buf.Reset()
+	lim = hostLimits(nil, "sha-2222222", signedDir(t), time.Now().Add(-time.Hour))
+	watchHosts(ctx, st, &hostalert.Watcher{}, time.Now().Add(20*time.Minute), lim, log)
+	if strings.Contains(buf.String(), "version_behind") {
+		t.Fatalf("no signed build, no alert:\n%s", buf.String())
 	}
 }

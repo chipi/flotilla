@@ -184,3 +184,35 @@ func TestIntermittentWorkerConfig(t *testing.T) {
 		t.Fatalf("-check:\n%s", lines)
 	}
 }
+
+// RFC-0018 §10: the scheduled read's interval (1h), the window a read counts for (24h), how long an intermittent host may stay offline
+// (7d) and which hosts are intermittent. The interval cannot exceed the window, or a host would be read too seldom to ever pass.
+func TestHostReadConfig(t *testing.T) {
+	c, err := load(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.HostReadInterval != time.Hour || c.HostReadWithin != 24*time.Hour || c.HostOfflineMax != 168*time.Hour || len(c.HostsIntermittent) != 0 {
+		t.Fatalf("defaults: %v %v %v %v", c.HostReadInterval, c.HostReadWithin, c.HostOfflineMax, c.HostsIntermittent)
+	}
+	c, err = load(t, "host_read_interval: 30m\nhost_read_within: 12h\nhost_offline_max: 72h\nhosts_intermittent: [laptop1, laptop2]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.HostReadInterval != 30*time.Minute || c.HostReadWithin != 12*time.Hour || c.HostOfflineMax != 72*time.Hour || len(c.HostsIntermittent) != 2 {
+		t.Fatalf("parsed: %+v", c)
+	}
+	for name, extra := range map[string]string{
+		"interval negative":            "host_read_interval: -1m\n",
+		"within negative":              "host_read_within: -1h\n",
+		"interval over window":         "host_read_interval: 25h\n",
+		"interval over the set window": "host_read_interval: 2h\nhost_read_within: 1h\n",
+		"offline max negative":         "host_offline_max: -1h\n",
+		"a worker link identity":       "hosts_intermittent: [w-bugfix-laptop1]\n",
+		"an empty name":                "hosts_intermittent: ['']\n",
+	} {
+		if _, err := load(t, extra); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

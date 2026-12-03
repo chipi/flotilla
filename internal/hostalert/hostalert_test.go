@@ -91,3 +91,50 @@ func TestIntermittentHostRaisesNoNotConnected(t *testing.T) {
 		t.Fatalf("alerts:\n %s\nwant:\n %s", got, want)
 	}
 }
+
+func behindLimits() Limits {
+	l := Defaults
+	l.Version, l.SignedBuilds, l.Started = "sha-2222222", true, now.Add(-time.Hour)
+	return l
+}
+
+func TestVersionBehind(t *testing.T) {
+	old := func(h *store.Host) { h.Version = "sha-1111111"; h.ConnectedAt = at(-20 * time.Minute) }
+	cases := []struct {
+		name string
+		h    store.Host
+		mod  func(*Limits)
+		want string
+	}{
+		{"a host behind for over 15m", host("a", old), nil, "a:version_behind"},
+		{"behind for 10m since it connected", host("b", func(h *store.Host) { old(h); h.ConnectedAt = at(-10 * time.Minute) }), nil, ""},
+		{"behind for 10m since flotillad started", host("c", old), func(l *Limits) { l.Started = now.Add(-10 * time.Minute) }, ""},
+		{"at flotillad's version", host("d", func(h *store.Host) { old(h); h.Version = "sha-2222222" }), nil, ""},
+		{"no signed build to update to", host("e", old), func(l *Limits) { l.SignedBuilds = false }, ""},
+		{"flotillad's version unknown", host("f", old), func(l *Limits) { l.Version = "" }, ""},
+		{"not connected", host("g", func(h *store.Host) { old(h); h.Connected = false; h.LastContact = at(-time.Minute) }), nil, ""},
+		{"a worker link", host("w-triage-node1", old), nil, ""},
+	}
+	for _, c := range cases {
+		l := behindLimits()
+		if c.mod != nil {
+			c.mod(&l)
+		}
+		if got := kinds(Check([]store.Host{c.h}, now, l)); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestAnIntermittentHostThatIsOfflineIsNotJudgedForItsVersion(t *testing.T) {
+	l := behindLimits()
+	l.Intermittent = map[string]bool{"laptop": true}
+	h := host("laptop", func(h *store.Host) {
+		h.Version = "sha-1111111"
+		h.Connected = false
+		h.LastContact = at(-6 * time.Hour)
+	})
+	if got := kinds(Check([]store.Host{h}, now, l)); got != "" {
+		t.Fatalf("alerts: %q", got)
+	}
+}

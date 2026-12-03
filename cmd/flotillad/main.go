@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -75,6 +76,13 @@ type Config struct {
 	VLogsURL string `yaml:"vlogs_url"`
 	// each host's metrics instance in VictoriaMetrics (node exporter), for its load on the UI: {host-01: example}
 	HostMetrics map[string]string `yaml:"host_metrics"`
+	// RFC-0018 §10: how often flotillad reads each connected host for its host check (default 1h; at most host_read_within), how recent a
+	// read must be to count for the check's diagnose layer (default 24h), and how long a host in hosts_intermittent (laptops that sleep: the
+	// check judges one that is offline as of its last contact, and no not_connected alert is raised for it) may stay offline (default 7d).
+	HostReadInterval  time.Duration `yaml:"host_read_interval"`
+	HostReadWithin    time.Duration `yaml:"host_read_within"`
+	HostOfflineMax    time.Duration `yaml:"host_offline_max"`
+	HostsIntermittent []string      `yaml:"hosts_intermittent"`
 	// when the UI's morning brief is written each day, HH:MM in timezone (default 07:00)
 	BriefAt string `yaml:"brief_at"`
 	// approvals in Slack through one host's connector (G9, internal/api/slack.go); empty = none
@@ -363,6 +371,7 @@ func loadConfig(path string) (*Config, error) {
 			errs = append(errs, fmt.Errorf("slack daily_cap %d: 0 (the default, 10) to 100", sl.DailyCap))
 		}
 	}
+	errs = append(errs, c.validateHostRead()...)
 	if c.BriefAt != "" {
 		if _, err := time.Parse("15:04", c.BriefAt); err != nil {
 			errs = append(errs, fmt.Errorf("brief_at %q: HH:MM, the time of day the brief is written", c.BriefAt))
@@ -541,7 +550,12 @@ func main() {
 	workerTokens := map[string]string{} // every worker's token: what flotillad calls it with
 	var link *hostlink.Server           // the host endpoint, made here so remote workers can be its runners
 	remotes := map[string]string{}
-	intermittent := map[string]bool{} // remote identities whose not_connected raises no host alert
+	intermittent := map[string]bool{}         // remote identities whose not_connected raises no host alert
+	for _, n := range cfg.HostsIntermittent { // hosts that sleep: their agents' not_connected raises no alert either
+		intermittent[n] = true
+	}
+	started := time.Now()
+	readKick := make(chan struct{}, 1) // a host connected: the scheduled read looks at once
 	if cfg.Hosts.Listen != "" {
 		link = &hostlink.Server{}
 	}
@@ -645,6 +659,7 @@ func main() {
 			fmt.Println(l)
 		}
 		fmt.Println(examplesLine(cfg, examples))
+		fmt.Println(signedBuildsLine(hostReleases))
 		for _, line := range workerCapLines(context.Background(), cfg, clients) {
 			fmt.Println(line)
 		}
@@ -774,7 +789,7 @@ func main() {
 	s.RunTokens = runTokens
 	apiSrv := &api.Server{Sched: s, Store: st, Workers: clients, Callers: callers, Version: version, Log: log, Registry: reg, SpecsDir: cfg.SpecsDir,
 		RunTokens: runTokens, Limits: cfg.Limits, RoutineActionMax: cfg.RoutineActions.MaxAutonomy, Examples: examples, Hooks: hooksByName(cfg.Hooks),
-		MetricsURL: cfg.VMURL, HostMetrics: cfg.HostMetrics}
+		MetricsURL: cfg.VMURL, HostMetrics: cfg.HostMetrics, HostReadWithin: cfg.HostReadWithin, HostOfflineMax: cfg.HostOfflineMax, HostsIntermittent: intermittent}
 	// Cases: monitors' detections open them, a handed-over case starts its kind's acting routine (pipeline
 	// v1 steps 5 and 6). Set before anything can start a run.
 	if cfg.Directory != nil {
@@ -828,7 +843,17 @@ func main() {
 		hostWatch = &hostalert.Watcher{}
 		sc := &serverCert{ca: inter, names: cfg.Hosts.ServerNames, now: time.Now}
 		link.Auth, link.Log, link.TLS, link.Heartbeat = apiSrv, log, &tls.Config{GetCertificate: sc.get}, cfg.Hosts.Heartbeat
-		link.OnContact, link.Workers, link.Version = recordContact(st, log), remotes, version
+		contact := recordContact(st, log)
+		link.OnContact = func(h hostlink.HostState) {
+			contact(h)
+			if h.Connected {
+				select { // a host that connects is read at once if it is due
+				case readKick <- struct{}{}:
+				default:
+				}
+			}
+		}
+		link.Workers, link.Version = remotes, version
 		link.RequireRunToken = cfg.RunTokens == RunTokensRequired
 		// the signed host agent builds the image carries (ADR-0006 §9); none in a build without the release key
 		if sigs, _ := filepath.Glob(filepath.Join(hostReleases, "*.sig")); len(sigs) > 0 {
@@ -916,10 +941,27 @@ func main() {
 		log.Error("recovering the interrupted runs", "err", err)
 		os.Exit(1)
 	}
+	hostDone := make(chan struct{})
+	go func() {
+		defer close(hostDone)
+		var wg sync.WaitGroup
+		if hostWatch != nil {
+			wg.Add(1)
+			go func() { defer wg.Done(); pushHostChecks(ctx, push, apiSrv, log) }()
+		}
+		if apiSrv.Exec != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				runScheduledReads(ctx, apiSrv, &api.ReadSchedule{Interval: cfg.HostReadInterval}, readKick)
+			}()
+		}
+		wg.Wait()
+	}()
 	hbDone := make(chan struct{})
 	go func() {
 		defer close(hbDone)
-		heartbeat(ctx, push, s, st, cfg.StateDir, cfg.CaseTimers, hostWatch, intermittent, log)
+		heartbeat(ctx, push, s, st, cfg.StateDir, cfg.CaseTimers, hostWatch, hostLimits(intermittent, version, hostReleases, started), log)
 	}()
 	dispDone := make(chan struct{})
 	go func() { defer close(dispDone); disp.Loop(ctx, 15*time.Second) }()
@@ -929,6 +971,7 @@ func main() {
 	// by the close logged "sql: database is closed" (2026-11-11, a flotillad whose loop ended at once).
 	stop()
 	<-hbDone
+	<-hostDone
 	<-dispDone
 	<-briefDone
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -957,12 +1000,12 @@ func main() {
 // cases against their stuck-state limits, and takes one backup of the store per day
 // (state_dir/backup/flotilla-<day>.db, the last 7 kept).
 func heartbeat(ctx context.Context, push *telemetry.Pusher, s *sched.Scheduler, st *store.Store, stateDir string, timers casetimer.Config,
-	hostWatch *hostalert.Watcher, intermittent map[string]bool, log *slog.Logger) {
+	hostWatch *hostalert.Watcher, hostLim hostalert.Limits, log *slog.Logger) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
 		if hostWatch != nil {
-			watchHosts(ctx, st, hostWatch, s.Clock(), intermittent, log)
+			watchHosts(ctx, st, hostWatch, s.Clock(), hostLim, log)
 		}
 		push.Up()
 		ps := st.Pools()

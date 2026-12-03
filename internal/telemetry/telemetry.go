@@ -273,3 +273,13 @@ func (p *Pusher) StorePools(readWaits, writeWaits int64, readWaitSec, writeWaitS
 func (p *Pusher) Up() {
 	p.push([]string{p.sample("flotilla_up", map[string]string{"version": p.Version}, 1)})
 }
+
+// HostChecks pushes flotilla_host_check{host,layer}: each enrolled host's verdict per layer (observe, diagnose, act) and overall
+// (layer "all"), 1 pass, 0 fail, -1 unknown (RFC-0018 §10; every five minutes). A host that leaves the set simply stops being pushed.
+func (p *Pusher) HostChecks(samples []Series) {
+	lines := make([]string, len(samples))
+	for i, s := range samples {
+		lines[i] = p.sample("flotilla_host_check", s.Labels, s.V)
+	}
+	p.push(lines)
+}

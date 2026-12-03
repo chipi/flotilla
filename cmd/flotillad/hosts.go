@@ -13,13 +13,18 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/chipi/flotilla/internal/api"
 	"github.com/chipi/flotilla/internal/hostalert"
 	"github.com/chipi/flotilla/internal/hostca"
+	"github.com/chipi/flotilla/internal/hostcheck"
 	"github.com/chipi/flotilla/internal/hostlink"
 	"github.com/chipi/flotilla/internal/store"
+	"github.com/chipi/flotilla/internal/telemetry"
 )
 
 // HostsConfig is the host agents' endpoint (ADR-0006 §2, decided 1): its own port with mutual TLS,
@@ -100,15 +105,13 @@ func loadHostCA(dir string) (*hostca.CA, *x509.Certificate, error) {
 }
 
 // watchHosts logs a host alert once when it starts (an ERROR, which reaches GlitchTip) and once when it
-// clears (ADR-0006 §10). A host in intermittent (flotillad.yaml: a remote worker with intermittent: true) never alerts for not_connected.
-func watchHosts(ctx context.Context, st *store.Store, w *hostalert.Watcher, now time.Time, intermittent map[string]bool, log *slog.Logger) {
+// clears (ADR-0006 §10). A host in limits.Intermittent (flotillad.yaml: a remote worker with intermittent: true, or hosts_intermittent) never alerts for not_connected.
+func watchHosts(ctx context.Context, st *store.Store, w *hostalert.Watcher, now time.Time, limits hostalert.Limits, log *slog.Logger) {
 	hs, err := st.Hosts(ctx)
 	if err != nil {
 		log.Error("host alerts: the store", "err", err)
 		return
 	}
-	limits := hostalert.Defaults
-	limits.Intermittent = intermittent
 	started, cleared := w.Update(hostalert.Check(hs, now, limits))
 	for _, a := range started {
 		log.Error("host alert", "host", a.Host, "kind", a.Kind, "detail", a.Detail)
@@ -171,4 +174,120 @@ func allowlistJSON(h hostlink.HostState) string {
 		return ""
 	}
 	return string(b)
+}
+
+// validateHostRead checks the host check's keys and sets their defaults.
+func (c *Config) validateHostRead() []error {
+	var errs []error
+	if c.HostReadWithin < 0 || c.HostReadInterval < 0 || c.HostOfflineMax < 0 {
+		errs = append(errs, errors.New("host_read_interval, host_read_within and host_offline_max: a positive duration, or unset for the default (1h, 24h, 7d)"))
+	}
+	if c.HostReadWithin == 0 {
+		c.HostReadWithin = hostcheck.DefaultReadWithin
+	}
+	if c.HostReadInterval == 0 {
+		c.HostReadInterval = time.Hour
+	}
+	if c.HostOfflineMax == 0 {
+		c.HostOfflineMax = hostcheck.DefaultOfflineMax
+	}
+	if c.HostReadInterval > c.HostReadWithin {
+		errs = append(errs, fmt.Errorf("host_read_interval %s is over host_read_within %s: a host would be read too seldom to ever pass", c.HostReadInterval, c.HostReadWithin))
+	}
+	for _, n := range c.HostsIntermittent {
+		if n == "" || hostca.WorkerIdentityRe.MatchString(n) {
+			errs = append(errs, fmt.Errorf("hosts_intermittent %q: a host agent's name (a remote worker's link is marked intermittent: true on the worker)", n))
+		}
+	}
+	return errs
+}
+
+// signedPlatforms are the os/arch pairs the image carries a signed host agent build for (ADR-0006 §9): a build counts with its signature.
+func signedPlatforms(dir string) []string {
+	sigs, _ := filepath.Glob(filepath.Join(dir, "flotilla-host-*.sig"))
+	out := make([]string, 0, len(sigs))
+	for _, s := range sigs {
+		p := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(s), "flotilla-host-"), ".sig")
+		out = append(out, strings.Replace(p, "-", "/", 1))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// signedBuildsLine is -check's line about the signed agent builds; deploy.sh refuses an image that says it has none, since the agents of
+// the installation's hosts update themselves from these and an image without them would leave them at the old version for good.
+func signedBuildsLine(dir string) string {
+	ps := signedPlatforms(dir)
+	if len(ps) == 0 {
+		return "host agent builds: no signed agent builds (this image cannot update a host agent)"
+	}
+	return "host agent builds: signed for " + strings.Join(ps, ", ")
+}
+
+// hostLimits are the alert watch's limits: the defaults, the hosts that never alert for not_connected, and what version_behind needs.
+// A dev build has no version to hold agents to.
+func hostLimits(intermittent map[string]bool, version, releases string, started time.Time) hostalert.Limits {
+	l := hostalert.Defaults
+	l.Intermittent = intermittent
+	if version != "dev" {
+		l.Version = version
+	}
+	l.SignedBuilds = len(signedPlatforms(releases)) > 0
+	l.Started = started
+	return l
+}
+
+// hostCheckSamples is the host check as flotilla_host_check's samples: 1 pass, 0 fail, -1 unknown, per layer and overall ("all").
+func hostCheckSamples(rs []hostcheck.Result) []telemetry.Series {
+	val := func(v hostcheck.Verdict) float64 {
+		switch v {
+		case hostcheck.Pass:
+			return 1
+		case hostcheck.Fail:
+			return 0
+		}
+		return -1
+	}
+	var out []telemetry.Series
+	for _, r := range rs {
+		out = append(out, telemetry.Series{Labels: map[string]string{"host": r.Host, "layer": "all"}, V: val(r.Verdict)})
+		for _, l := range r.Layers {
+			out = append(out, telemetry.Series{Labels: map[string]string{"host": r.Host, "layer": l.Name}, V: val(l.Verdict)})
+		}
+	}
+	return out
+}
+
+// pushHostChecks pushes flotilla_host_check every five minutes, from the code the API's host check runs (revoked and unenrolled hosts and
+// worker links are not in it).
+func pushHostChecks(ctx context.Context, push *telemetry.Pusher, a *api.Server, log *slog.Logger) {
+	t := time.NewTicker(5 * time.Minute)
+	defer t.Stop()
+	for {
+		if rs, err := a.HostCheckResults(ctx, ""); err != nil {
+			log.Error("host check metric", "err", err)
+		} else {
+			push.HostChecks(hostCheckSamples(rs))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// runScheduledReads runs api.ScheduledReads every minute, and at once when a host connects (kick), so a laptop that wakes is read promptly.
+func runScheduledReads(ctx context.Context, a *api.Server, sc *api.ReadSchedule, kick <-chan struct{}) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		a.ScheduledReads(ctx, sc)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-kick:
+		}
+	}
 }

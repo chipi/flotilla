@@ -1544,10 +1544,23 @@ seen flotillad '"msg":"host log".*"host":"e2e-host","line":"connected to flotill
 sleep 8   # four heartbeats at 2s; silent for three, flotillad would drop it
 ! $D logs flotillad 2>&1 | grep '"msg":"host disconnected"' >/dev/null && ok "heartbeats keep the connection (8s, flotillad drops after 6s of silence)" \
   || bad "the connection dropped: $($D logs flotillad 2>&1 | grep '"host' | tail -3)"
+# RFC-0018 §10: connecting made flotillad read the host once, as itself (the scheduled read: the read is due, the host has none). The host's
+# audit log holds that one read and nothing else, its chain head is the hash of that log's last line, and the ledger has one host.read event.
+seen flotillad '"msg":"scheduled read".*"host":"e2e-host"'
+sleep 2
+hx flotilla-e2e-host cat /var/log/flotilla-host/audit.jsonl > "$WORK/host-audit-connect.jsonl" 2>/dev/null
 HL="$(cli host list 2>&1)"
-# nothing has run on the host, so its audit log is empty and has no chain head yet ("-")
-echo "$HL" | grep >/dev/null "^e2e-host  *yes  *$TAG  *[0-9-]*T[0-9:.]*Z  *-\?[0-9.]*[mµn]\?s  *[0-9-]*T[0-9:.]*Z  *-  *-$" \
-  && ok "host list: connected, its version, last contact and clock offset, from the store (no chain head: nothing ran)" || bad "host list while connected: $HL"
+HEAD12="$(tail -n 1 "$WORK/host-audit-connect.jsonl" | tr -d '\n' | sha256sum | cut -c1-12)"
+echo "$HL" | grep >/dev/null "^e2e-host  *yes  *$TAG  *[0-9-]*T[0-9:.]*Z  *-\?[0-9.]*[mµn]\?s  *[0-9-]*T[0-9:.]*Z  *-  *$HEAD12$" \
+  && ok "host list: connected, its version, last contact and clock offset, from the store; its chain head is the hash of the last line of its log ($HEAD12)" || bad "host list while connected: $HL (log head $HEAD12)"
+[ "$(grep -c '"event":"started"' "$WORK/host-audit-connect.jsonl")" = 1 ] && [ "$(grep -c '"event":"result"' "$WORK/host-audit-connect.jsonl")" = 1 ] \
+  && [ "$(grep -c '"execution_id":"read-[0-9a-f]*".*"approved":"read"' "$WORK/host-audit-connect.jsonl")" = 2 ] \
+  && ok "connecting made exactly one scheduled read (read-…, approved: read) on the host, started and ended on its audit log" \
+  || bad "the host's log after connecting: $(cat "$WORK/host-audit-connect.jsonl")"
+EV="$(cli events -n 500 2>&1)"
+[ "$(echo "$EV" | grep -c " flotillad  *host.read  *host:e2e-host ")" = 1 ] && [ "$($D logs flotillad 2>&1 | grep -c '"msg":"scheduled read".*"host":"e2e-host"')" = 1 ] \
+  && ok "the ledger has one host.read event for it, actor flotillad (an operator is not named), and flotillad logged one scheduled read" \
+  || bad "the scheduled read's event: $(echo "$EV" | grep 'host.read')"
 ! $D logs flotillad 2>&1 | grep '"msg":"host alert"' >/dev/null && ok "no host alert while it is connected" || bad "a host alert: $($D logs flotillad 2>&1 | grep '"host alert' | tail -2)"
 cli action autonomy host.true propose --reason "e2e: the security e2e's harmless action" >/dev/null 2>&1
 cli action list 2>&1 | grep >/dev/null "^host.true  *propose " && ok "host.true promoted to propose (operator, with a reason)" || bad "promote: $(cli action list 2>&1)"
@@ -1668,7 +1681,7 @@ H3="$(proposed e2e_host_absent host-absent-monitor)"
   && cli case show "$H3" 2>&1 | grep >/dev/null "case.escalated .*flotillad .*by act .*on e2e-host: refused: .*host.absent is not allowed on this host" \
   && ok "host.absent, signed and approved: the host refused it, not on its allowlist ($H3 escalated)" \
   || bad "the allowlist: $H3 $(cli case show "$H3" 2>&1 | tail -3)"
-# reassigned, it goes back to its acting routine, which plans again; the three executions above are
+# reassigned, it goes back to its acting routine, which plans again; the three executions above (the scheduled read is not one: reads do not count) are
 # the host's hourly limit (policy's per-host cap), so policy defers the new plan
 cli case reassign "$H3" --reason "e2e: hand it back" >/dev/null 2>&1
 for _ in $(seq 1 45); do cli case show "$H3" 2>&1 | grep >/dev/null "by policy .*planned->handed_over .*defer" && break; sleep 2; done
@@ -1680,8 +1693,8 @@ echo "$SHOW" | grep >/dev/null "case.handed_over .*operator .*by operator .*esca
   || bad "reassign $H3: $(echo "$SHOW" | tail -4) flotillad: $($D logs flotillad 2>&1 | grep "$H3" | tail -4)"
 hx flotilla-e2e-host cat /var/log/flotilla-host/audit.jsonl > "$WORK/host-audit.jsonl" 2>/dev/null
 AUD="$($D exec -i flotillad /usr/local/bin/flotilla host audit e2e-host --log - < "$WORK/host-audit.jsonl" 2>&1)"; ARC=$?
-[ $ARC = 0 ] && echo "$AUD" | grep >/dev/null "^AUDIT PASS: e2e-host, 3 executions on record" && echo "$AUD" | grep >/dev/null "done on both sides" \
-  && ok "flotilla host audit: the host's real log matches flotillad's record (AUDIT PASS, 3 executions)" || bad "audit: rc=$ARC $AUD"
+[ $ARC = 0 ] && echo "$AUD" | grep >/dev/null "^AUDIT PASS: e2e-host, 4 executions on record" && echo "$AUD" | grep >/dev/null "done on both sides" && echo "$AUD" | grep >/dev/null "read-[0-9a-f]*: done on both sides" \
+  && ok "flotilla host audit: the host's real log matches flotillad's record (AUDIT PASS, 4 executions: the scheduled read, done on both sides, and the three plans)" || bad "audit: rc=$ARC $AUD"
 sed '0,/"status":"done"/s//"status":"failed"/' "$WORK/host-audit.jsonl" > "$WORK/host-audit-tampered.jsonl"
 AUD="$($D exec -i flotillad /usr/local/bin/flotilla host audit e2e-host --log - < "$WORK/host-audit-tampered.jsonl" 2>&1)"; ARC=$?
 [ $ARC = 1 ] && echo "$AUD" | grep >/dev/null "^AUDIT FAIL" && ok "a rewritten copy of the host's log fails the audit" || bad "tampered audit: rc=$ARC $AUD"

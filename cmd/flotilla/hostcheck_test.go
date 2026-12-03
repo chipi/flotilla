@@ -39,3 +39,13 @@ func TestProbePassesOnlyWhenTheHostRanIt(t *testing.T) {
 		t.Fatalf("%d %q", code, b.String())
 	}
 }
+
+// An intermittent host that is asleep shows its offline line, not a failure to connect (RFC-0018 §10).
+func TestPrintHostChecksShowsAnOfflineIntermittentHost(t *testing.T) {
+	r := hostcheck.Result{Host: "laptop1", Verdict: hostcheck.Pass, Layers: []hostcheck.Layer{{Name: "diagnose", Verdict: hostcheck.Pass,
+		Evidence: []hostcheck.Line{{Verdict: hostcheck.Pass, Text: "offline (intermittent) since 2026-12-02T06:00:00Z"}}}}}
+	var b strings.Builder
+	if code := printHostChecks(&b, []hostcheck.Result{r}); code != 0 || !strings.Contains(b.String(), "pass    offline (intermittent) since 2026-12-02T06:00:00Z") {
+		t.Fatalf("%d:\n%s", code, b.String())
+	}
+}

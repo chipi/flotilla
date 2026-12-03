@@ -80,6 +80,8 @@ FAKE_DOCKER = textwrap.dedent("""\
               echo "store: database schema $(live_schema) is newer than this flotillad ($(cat "$(tagfile "$tag" max)")): refusing to run an older binary on it" >&2
               exit 1
             fi
+            if [ -n "${STUB_NO_SIGNED:-}" ]; then echo "host agent builds: no signed agent builds (this image cannot update a host agent)"
+            else echo "host agent builds: signed for linux/amd64"; fi
             echo "CHECK PASS";;
           stop) : > "$STUB_CFG/running";;
           up)
@@ -307,6 +309,23 @@ class DeployWiringTest(DeployBase):
         self.assertIn("stand-in gate: PASS", r.stdout)
         self.assertEqual(self.gate_calls(), [[self.commits[0], self.commits[1], self.cfg]], "REPO, H and envget reach the hooks")
         self.assertEqual(self.rows()[-1], ["deploy", self.commits[0][:7], self.commits[1][:7]])
+
+    def test_an_image_with_no_signed_agent_builds_is_refused_before_anything_stops(self):
+        # the host agents update themselves from flotillad's signed build: an image built without the release key leaves them at the old version
+        r = self.deploy(f"sha-{self.commits[1][:7]}", env=dict(self.env, STUB_NO_SIGNED="1"))
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("DEPLOY FAIL: sha-%s carries no signed host agent builds" % self.commits[1][:7], r.stdout)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.commits[0])
+        calls = open(os.path.join(self.tmp, "docker_calls")).read()
+        self.assertNotIn(" stop ", calls)
+        self.assertNotIn(" up ", calls)
+        self.assertFalse(os.path.exists(self.log), "no log row for a refused deploy")
+
+    def test_an_image_with_signed_agent_builds_is_deployed(self):
+        r = self.deploy(f"sha-{self.commits[1][:7]}")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("host agent builds: signed for linux/amd64", r.stdout)
+        self.assertIn("DEPLOY PASS", r.stdout)
 
     def test_gate_failure_refuses_and_restores_checkout(self):
         r = self.deploy(f"sha-{self.commits[1][:7]}", env=dict(self.env, GATE_MODE="fail"))

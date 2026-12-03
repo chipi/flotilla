@@ -63,7 +63,8 @@ func (s *Server) HostCheckResults(ctx context.Context, name string) ([]hostcheck
 			return nil, err
 		}
 		out = append(out, hostcheck.Check(hostcheck.Inputs{Host: h, Executions: xs, Reads: reads, Writes: writes,
-			Observe: s.observeHost(ctx, h), Now: time.Now().UTC()}))
+			Observe: s.observeHost(ctx, h), Now: time.Now().UTC(), ReadWithin: s.HostReadWithin,
+			Intermittent: s.HostsIntermittent[h.Name], OfflineMax: s.HostOfflineMax}))
 	}
 	if name != "" && len(out) == 0 {
 		return nil, problem(404, "no such host")
