@@ -27,6 +27,8 @@ parallel decision log.
 - `0009-rfc-0014-case3-to-live-reads.md` — 2026-11-22 to 25: case 3 live, the directory reader, live
   reads, the UI pass over real data, the mini VM's clock fixed and the read pool reverted, and four
   GlitchTip noise fixes.
+- `0011-host-agents-x3-homelab-laptop.md` — 2026-12-02 to 03: one host agent installed on the X3,
+  homelab and the laptop; installer fixes; a correction to 0010.
 - `decisions.md` — *(optional, not started)* append-only decision log (D-NNNN
   entries). Newer decisions at the top. Use this if you make operational
   decisions worth grep-finding later (port picks, image bumps, tooling
