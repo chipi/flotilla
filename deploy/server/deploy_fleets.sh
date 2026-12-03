@@ -6,7 +6,7 @@
 #   deploy_fleets.sh <commit>       deploy that commit of FLOTILLA_FLEETS_REPO (fetched first)
 #   deploy_fleets.sh --rollback     the commit deployed before the current one
 #   deploy_fleets.sh --diff <commit>  only show what that commit changes against the running fleets
-#   deploy_fleets.sh --check <commit> the diff and the deploy's own -check (versions, re-recorded, routine fields),
+#   deploy_fleets.sh --check <commit> the diff, the admin token, and the deploy's own -check (versions, re-recorded, routine fields),
 #                                     then stop: nothing is paused, switched or restarted; ends FLEETS CHECK PASS/FAIL
 #
 # Settings (FLOTILLA_HOME/.env):
@@ -83,6 +83,11 @@ docker exec flotilla-worker-triage tar -C /opt/flotilla -cf - fleets | tar -x -C
 CHANGED="$(diff -rq "$RUN/fleets" "$DIR" | sed "s#$RUN/fleets#running#; s#$DIR#${SHA:0:7}#")"
 if [ -z "$CHANGED" ]; then say "== against the running fleets: identical"; else say "== against the running fleets:"; say "$CHANGED" | sed 's/^/   /'; fi
 [ "$MODE" = diff ] && { say "FLEETS DIFF DONE"; exit 0; }
+
+# A deploy pauses and resumes with this token; `flotilla user rotate` leaves the file holding the old one, and the
+# deploy would fail at its first pause. user list is read-only and only an admin token may call it.
+admin user list >/dev/null 2>&1 || die "FLOTILLA_ADMIN_TOKEN_FILE ($ADMIN) is not a working admin token (rotated? \`flotilla user rotate\` prints the new one once)"
+say "== admin token: accepted"
 
 say "== flotillad -check at $TAG with these fleets"
 OUT="$(FLEETS="$DIR" compose run --rm --no-deps flotillad -config /etc/flotilla/flotillad.yaml -check 2>&1)" \

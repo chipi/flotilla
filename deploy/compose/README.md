@@ -43,7 +43,7 @@ FLOTILLA_ERRORS_SHADOW_DSN_FILE=<file with SENTRY_DSN=...>  # optional: the shad
 TRIAGE_DEPLOY_LOG=<the triage fleet's deploys.tsv>     # optional: deploy.sh appends a row per deploy and rollback (the triage fleet's own)
 FLOTILLA_FLEETS_REPO=<checkout of the private fleets repo>  # optional: the installation's own fleets (deploy_fleets.sh)
 FLOTILLA_FLEETS_DIR=<FLOTILLA_HOME>/fleets            # optional: mounted over the image's fleets (fleets.yml); unset: the image's
-FLOTILLA_ADMIN_TOKEN_FILE=<admin token file>          # deploy_fleets.sh pauses and resumes the triage routines with it
+FLOTILLA_ADMIN_TOKEN_FILE=<admin token file>          # deploy_fleets.sh pauses and resumes the triage routines with it; after `flotilla user rotate` of its user, write the new token here (--check tests it)
 TRIAGE_FILING_GATE=<filing_gate.py>                    # the private fleets repo's triage/filing/scripts/filing_gate.py; unset: the deploy fails unless SF_FILING_GATE_ACCEPT says why
 # FLOTILLA_BACKUPS_KEEP=10                             # optional: how many store snapshots deploy.sh keeps
 # the services' Docker networks, when they are not the defaults
