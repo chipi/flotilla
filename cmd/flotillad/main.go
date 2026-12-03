@@ -770,7 +770,8 @@ func main() {
 	runTokens := runtoken.New()
 	s.RunTokens = runTokens
 	apiSrv := &api.Server{Sched: s, Store: st, Workers: clients, Callers: callers, Version: version, Log: log, Registry: reg, SpecsDir: cfg.SpecsDir,
-		RunTokens: runTokens, Limits: cfg.Limits, RoutineActionMax: cfg.RoutineActions.MaxAutonomy, Examples: examples, Hooks: hooksByName(cfg.Hooks)}
+		RunTokens: runTokens, Limits: cfg.Limits, RoutineActionMax: cfg.RoutineActions.MaxAutonomy, Examples: examples, Hooks: hooksByName(cfg.Hooks),
+		MetricsURL: cfg.VMURL, HostMetrics: cfg.HostMetrics}
 	// Cases: monitors' detections open them, a handed-over case starts its kind's acting routine (pipeline
 	// v1 steps 5 and 6). Set before anything can start a run.
 	if cfg.Directory != nil {

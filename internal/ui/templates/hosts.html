@@ -23,6 +23,7 @@
         {{range .Rows}}<tr>
           <td data-label="Host"><a href="/hosts/{{.Name}}"><strong>{{.Name}}</strong></a></td>
           <td data-label="Status"><span class="lampline lampline--wrap"><span class="{{.Lamp}}" aria-hidden="true"></span><span>{{.Status}}</span></span></td>
+          <td data-label="Layers">{{$n := .Name}}{{with .Check}}{{range .Layers}}<a class="{{chip (print .Verdict)}} chip--small" href="/hosts/{{$n}}?tab=check#{{.Name}}">{{.Name}} {{.Verdict}}</a> {{end}}{{else}}<span class="soft minor">–</span>{{end}}</td>
           <td data-label="Host autonomy cap" class="exact">{{.Cap}}</td>
           {{if $.Data.HasLoad}}{{if .Load.OK}}<td data-label="CPU · mem · disk" class="exact soft">{{.Load.CPU}} · {{.Load.Mem}} · {{.Load.Disk}}</td>{{else}}<td data-label="CPU · mem · disk" class="soft minor">not collected</td>{{end}}{{end}}
           <td data-label="Executions 24h">{{.Exec24}}</td>

@@ -81,6 +81,10 @@ own proxy (`egress-shadow`), so its requests are in a log apart from the live pr
   hash. `flotilla host revoke` cuts an agent off in flotillad alone; `install.sh remove --force` also
   uninstalls (without `--force`, remove refuses an enrolled agent: use `upgrade` for a new binary
   or config).
+- **Checked per layer:** `flotilla host check [NAME]` and the Hosts page give each host a verdict
+  for observe, diagnose and act (pass, fail or unknown) with its evidence (RFC-0018 §10). Upgrade
+  flotillad before the agents: the agent's hello reports each action's class and its `read_ceiling`,
+  fields an older flotillad refuses.
 - **Connects out:** the agent opens one connection to flotillad's host endpoint; nothing on the host
   listens. Which network carries it is the installation's choice (a VPN, a private
   network); mutual TLS is required on any of them.

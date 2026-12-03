@@ -129,6 +129,8 @@ type HelloBody struct {
 	// for a decision (the host enforces its config whatever flotillad believes). Older agents send none.
 	Ceiling   string          `json:"ceiling,omitempty"`
 	Allowlist []AllowedAction `json:"allowlist,omitempty"`
+	// ReadCeiling is the host's read_ceiling (RFC-0018 §10), likewise for people and the host check: an added field, so flotillad upgrades first.
+	ReadCeiling string `json:"read_ceiling,omitempty"`
 	// Caps are what the agent can do beyond the first protocol, sent only by an agent that has one (an added field: an
 	// older agent sends none, and a flotillad older than the field refuses a hello that has it, so flotillad upgrades first).
 	Caps []string `json:"caps,omitempty"`
@@ -247,6 +249,7 @@ type AllowedAction struct {
 	Argv    []string `json:"argv"`
 	PerHour int      `json:"per_hour"`
 	Timeout string   `json:"timeout"`
+	Class   string   `json:"class,omitempty"` // read or write (RFC-0018 §10); an older agent sends none
 }
 
 // WorkerHelloBody opens a remote worker link's connection (RFC-0011 §2): its version must be flotillad's.

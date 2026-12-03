@@ -53,3 +53,12 @@ func TestReportedCeilingIsNormalised(t *testing.T) {
 		}
 	}
 }
+
+// read_ceiling is shown and checked (RFC-0018 §10): only hostcfg's two values are kept.
+func TestReportedReadCeilingKeepsOnlyAutoAndOff(t *testing.T) {
+	for in, want := range map[string]string{"auto": "auto", "off": "off", "": "", "propose": "", "AUTO": ""} {
+		if got := reportedReadCeiling(in); got != want {
+			t.Errorf("reportedReadCeiling(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/chipi/flotilla/internal/api"
 	"github.com/chipi/flotilla/internal/hostca"
+	"github.com/chipi/flotilla/internal/hostcheck"
 	"github.com/chipi/flotilla/internal/hostwire"
 	"github.com/chipi/flotilla/internal/store"
 )
@@ -22,6 +23,7 @@ type hostRow struct {
 	store.Host
 	Status, Lamp, Cap, Agent, Cert, Exec24, Contact string
 	Execs                                           int
+	Check                                           *hostcheck.Result // RFC-0018 §10; nil for a worker link, a revoked or unenrolled host
 }
 
 func (u *Server) hostRows(r *http.Request) ([]hostRow, error) {
@@ -41,6 +43,12 @@ func (u *Server) hostRows(r *http.Request) ([]hostRow, error) {
 	if u.API.Remote != nil {
 		for _, w := range u.API.Remote() {
 			remote[w.Identity] = w
+		}
+	}
+	checks := map[string]*hostcheck.Result{}
+	if rs, err := u.API.HostCheckResults(r.Context(), ""); err == nil {
+		for i := range rs {
+			checks[rs[i].Host] = &rs[i]
 		}
 	}
 	out := make([]hostRow, 0, len(hosts))
@@ -80,6 +88,7 @@ func (u *Server) hostRows(r *http.Request) ([]hostRow, error) {
 		if h.Ceiling != "" {
 			row.Cap = h.Ceiling
 		}
+		row.Check = checks[h.Name]
 		row.Instance = u.HostMetrics[h.Name]
 		if h.RevokedAt == nil {
 			row.Load = u.loadNow(r.Context(), row.Instance)
@@ -154,7 +163,7 @@ func (u *Server) hostsPage(w http.ResponseWriter, r *http.Request, s *store.Sess
 	for _, h := range rows {
 		d.HasLoad = d.HasLoad || h.Load.OK
 	}
-	d.Heads = []thCell{t.Th("host", "Host"), t.Th("status", "Status"), t.Plain("Host autonomy cap")}
+	d.Heads = []thCell{t.Th("host", "Host"), t.Th("status", "Status"), t.Plain("Layers"), t.Plain("Host autonomy cap")}
 	if d.HasLoad {
 		d.Heads = append(d.Heads, t.Plain("CPU · mem · disk"))
 	}
@@ -203,13 +212,13 @@ func (u *Server) hostPage(w http.ResponseWriter, r *http.Request, s *store.Sessi
 	}
 	tab := r.URL.Query().Get("tab")
 	switch tab {
-	case "agent", "exec", "logs":
+	case "agent", "exec", "logs", "check":
 	default:
 		tab = "over"
 	}
 	base := "/hosts/" + row.Name
 	d := hostData{Row: *row, Tab: tab}
-	for _, p := range [][2]string{{"over", "Observability"}, {"agent", "Host agent and allowlist"}, {"exec", "Executions"}, {"logs", "Logs"}} {
+	for _, p := range [][2]string{{"over", "Observability"}, {"check", "Layers"}, {"agent", "Host agent and allowlist"}, {"exec", "Executions"}, {"logs", "Logs"}} {
 		href := base
 		if p[0] != "over" {
 			href += "?tab=" + p[0]

@@ -28,6 +28,7 @@
 //	flotilla hash-token < token                       (the line for flotillad's callers file)
 //	flotilla host list | enrolment NAME | revoke NAME     (operator: host agents; the token is shown once)
 //	flotilla host audit NAME --log FILE                (the host's audit log against flotillad's record)
+//	flotilla host check [NAME]                         (each host's observe, diagnose and act verdicts; RFC-0018 §10)
 //	flotilla ca root DIR                               (offline: the host agents' root CA, kept by the operator)
 //	flotilla ca intermediate ROOTDIR OUTDIR            (offline: the intermediate for flotillad's secrets volume)
 //	flotilla ca signing-key DIR ID                     (offline: the execution-signing key; prints the hosts' line)
@@ -357,7 +358,7 @@ func holdCmd(args []string, reason string) {
 // hostCmd is `flotilla host list | host enrolment NAME | host revoke NAME` (ADR-0006 §3): host agents.
 // The enrolment token is printed once; it goes to the host inside the SSH session only.
 func hostCmd(args []string) {
-	need(args, 1, "host list | host enrolment NAME | host revoke NAME")
+	need(args, 1, "host list | host check [NAME] | host enrolment NAME | host revoke NAME")
 	switch args[0] {
 	case "list":
 		var out struct{ Hosts []map[string]any }
@@ -387,6 +388,12 @@ func hostCmd(args []string) {
 	case "revoke":
 		need(args, 2, "host revoke NAME")
 		post("/v1/hosts/"+args[1]+"/revoke", nil)
+	case "check":
+		name := ""
+		if len(args) > 1 {
+			name = args[1]
+		}
+		os.Exit(hostCheck(name))
 	case "audit":
 		logPath := flagValue(&args, "--log")
 		need(args, 2, "host audit NAME --log FILE   (FILE: the host's audit log, fetched over SSH)")
@@ -395,7 +402,7 @@ func hostCmd(args []string) {
 		}
 		os.Exit(hostAudit(args[1], logPath))
 	default:
-		need(nil, 1, "host list | host enrolment NAME | host revoke NAME | host audit NAME --log FILE")
+		need(nil, 1, "host list | host check [NAME] | host enrolment NAME | host revoke NAME | host audit NAME --log FILE")
 	}
 }
 

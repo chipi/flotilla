@@ -168,6 +168,9 @@ type Server struct {
 	Examples *spec.Catalogue
 	// Hooks are flotillad.yaml's hooks: by name (RFC-0014 §4.2); nil or empty: POST /hooks/{name} answers 404.
 	Hooks map[string]*hook.Hook
+	// VictoriaMetrics (vm_url) and each host's metrics instance (host_metrics), for the host check's observe layer (RFC-0018 §10).
+	MetricsURL  string
+	HostMetrics map[string]string
 }
 
 type ctxKey struct{}

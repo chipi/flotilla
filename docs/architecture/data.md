@@ -34,7 +34,7 @@ readers leave shadow rows out.
 | `case_feedback` | an operator's verdict on a case's diagnosis (right or wrong), the evidence toward autonomy |
 | `notes` | short lessons with a scope; active only once the operator activates them |
 | `host_enrolments` | single-use enrolment tokens (their SHA-256), for which host, who made them, expiry |
-| `hosts` | each host agent: identity, the current certificate's SHA-256 (the only one accepted) and expiry, version, last contact, allowlist hash, revoked |
+| `hosts` | each host agent: identity, the current certificate's SHA-256 (the only one accepted) and expiry, version, last contact, allowlist and ceilings as the agent reported them (`read_ceiling` from RFC-0018 §10), revoked |
 | `controls` | pause, STOP, autonomy (per routine and per action), freeze, with who changed them |
 | `spend` | per fleet and routine: spend and tokens per day |
 | `events` | the platform's own audit log of every change: who, what, when, from where (UI, CLI, Slack, MCP, routine) |

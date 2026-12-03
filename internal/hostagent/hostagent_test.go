@@ -84,7 +84,7 @@ func newWorld(t *testing.T, opts ...func(*hostlink.Server)) world {
 			}
 			st.RecordHostContact(context.Background(), store.HostContact{Host: h.Host, Connected: h.Connected, Version: h.Version,
 				ConnectedAt: h.ConnectedAt, LastContact: h.LastContact, ClockOffset: h.ClockOffset, ChainHead: h.ChainHead,
-				Ceiling: h.Ceiling, Allowlist: allow})
+				Ceiling: h.Ceiling, Allowlist: allow, ReadCeiling: h.ReadCeiling})
 		}}
 	for _, o := range opts {
 		o(link)
@@ -194,7 +194,8 @@ func TestHelloReportsTheConfig(t *testing.T) {
 	a := w.agent(t, "host-01", &fakeExec{})
 	a.Ceiling = "propose"
 	a.Allowlist = []hostwire.AllowedAction{{Name: "backup.rerun", Argv: []string{"/usr/bin/sudo", "-n", "/bin/launchctl", "kickstart", "x"},
-		PerHour: 1, Timeout: "30m0s"}}
+		PerHour: 1, Timeout: "30m0s", Class: "write"}}
+	a.ReadCeiling = "auto"
 	cancel := run(t, a)
 	waitFor(t, "the agent to connect", connected(w, "host-01"))
 	if st := w.link.Hosts()[0]; st.Ceiling != "propose" || len(st.Allowlist) != 1 || st.Allowlist[0].Argv[3] != "kickstart" {
@@ -202,7 +203,8 @@ func TestHelloReportsTheConfig(t *testing.T) {
 	}
 	waitFor(t, "the store to have it", func() bool {
 		hs, _ := w.api.Store.Hosts(context.Background())
-		return len(hs) == 1 && hs[0].Ceiling == "propose" && strings.Contains(hs[0].Allowlist, "kickstart")
+		return len(hs) == 1 && hs[0].Ceiling == "propose" && strings.Contains(hs[0].Allowlist, "kickstart") &&
+			strings.Contains(hs[0].Allowlist, `"class":"write"`) && hs[0].ReadCeiling == "auto"
 	})
 	cancel()
 	b := w.agent(t, "model-host", &fakeExec{})

@@ -552,6 +552,8 @@ var schema = []string{
 	// checked against it). A notice's ask is keyed by plan_hash "notice:<notice id>". Asks made before this are plans offering approve and reject.
 	`ALTER TABLE slack_asks ADD COLUMN kind TEXT NOT NULL DEFAULT 'plan';
 	ALTER TABLE slack_asks ADD COLUMN answers TEXT NOT NULL DEFAULT '["approve","reject"]';`,
+	// RFC-0018 §10: the host's read_ceiling as its agent reported it, for the host check (auto, off, or '' when not reported).
+	`ALTER TABLE hosts ADD COLUMN read_ceiling TEXT NOT NULL DEFAULT '';`,
 }
 
 // Run statuses. "interrupted" is a run flotillad found unfinished when it started; "cancelled" is a run

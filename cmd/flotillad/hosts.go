@@ -123,7 +123,7 @@ func recordContact(st *store.Store, log *slog.Logger) func(hostlink.HostState) {
 	return func(h hostlink.HostState) {
 		if err := st.RecordHostContact(context.Background(), store.HostContact{Host: h.Host, Connected: h.Connected, Version: h.Version,
 			ConnectedAt: h.ConnectedAt, LastContact: h.LastContact, ClockOffset: h.ClockOffset, ChainHead: h.ChainHead,
-			Ceiling: h.Ceiling, Allowlist: allowlistJSON(h)}); err != nil {
+			Ceiling: h.Ceiling, Allowlist: allowlistJSON(h), ReadCeiling: h.ReadCeiling}); err != nil {
 			log.Error("host contact: the store", "host", h.Host, "err", err)
 		}
 	}

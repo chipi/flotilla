@@ -41,20 +41,21 @@ type Executor interface {
 
 // Agent is one host agent's connection.
 type Agent struct {
-	Addr       string // flotillad's host endpoint, host:port
-	ServerName string // the name in flotillad's server certificate
-	Root       *x509.Certificate
-	Host       string
-	Version    string
-	Key        ed25519.PrivateKey
-	LoadChain  func() ([]byte, error) // this agent's certificate and the intermediate, PEM
-	SaveChain  func([]byte) error     // a renewed one
-	Exec       Executor
-	Heartbeat  time.Duration
-	Ceiling    string                   // this host's own config, reported in hello (G10)
-	Allowlist  []hostwire.AllowedAction // likewise
-	Log        *slog.Logger
-	Forward    *Forwarder // the agent's log lines, sent to flotillad while connected (nil: none)
+	Addr        string // flotillad's host endpoint, host:port
+	ServerName  string // the name in flotillad's server certificate
+	Root        *x509.Certificate
+	Host        string
+	Version     string
+	Key         ed25519.PrivateKey
+	LoadChain   func() ([]byte, error) // this agent's certificate and the intermediate, PEM
+	SaveChain   func([]byte) error     // a renewed one
+	Exec        Executor
+	Heartbeat   time.Duration
+	Ceiling     string                   // this host's own config, reported in hello (G10)
+	Allowlist   []hostwire.AllowedAction // likewise
+	ReadCeiling string                   // likewise
+	Log         *slog.Logger
+	Forward     *Forwarder // the agent's log lines, sent to flotillad while connected (nil: none)
 	// The Slack connector role (G9), on the host flotillad names its connector; nil: not this host.
 	Slack *slackconn.Connector
 	Now   func() time.Time
@@ -223,7 +224,7 @@ func (a *Agent) session(ctx context.Context) error {
 		caps = []string{hostwire.CapNotifyAnswers}
 	}
 	if err := s.write(hostwire.Hello, hostwire.HelloBody{Version: a.Version, Clock: a.now().UTC(), ChainHead: a.Exec.ChainHead(),
-		Ceiling: a.Ceiling, Allowlist: a.Allowlist, Caps: caps}); err != nil {
+		Ceiling: a.Ceiling, Allowlist: a.Allowlist, ReadCeiling: a.ReadCeiling, Caps: caps}); err != nil {
 		return err
 	}
 	nc.SetReadDeadline(time.Now().Add(15 * time.Second))

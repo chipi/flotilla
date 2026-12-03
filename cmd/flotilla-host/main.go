@@ -275,7 +275,7 @@ func run(o opts, log *slog.Logger) error {
 	a := &hostagent.Agent{Addr: o.addr, ServerName: o.serverName, Root: root, Host: cfg.Host, Version: version, Key: key,
 		LoadChain: func() ([]byte, error) { return os.ReadFile(chainPath(o.state)) },
 		SaveChain: func(b []byte) error { return saveChain(o.state, b) },
-		Exec:      x, Heartbeat: o.heartbeat, Log: log, Forward: fw, Ceiling: cfg.Ceiling, Allowlist: allowlist(cfg)}
+		Exec:      x, Heartbeat: o.heartbeat, Log: log, Forward: fw, Ceiling: cfg.Ceiling, Allowlist: allowlist(cfg), ReadCeiling: cfg.ReadCeiling}
 	if sc := cfg.Slack; sc != nil {
 		bot, err := readToken(sc.BotTokenFile, "xoxb-")
 		if err != nil {
@@ -307,7 +307,7 @@ func allowlist(cfg *hostcfg.Config) []hostwire.AllowedAction {
 	out := make([]hostwire.AllowedAction, 0, len(names))
 	for _, n := range names {
 		a := cfg.Actions[n]
-		out = append(out, hostwire.AllowedAction{Name: n, Argv: a.Argv, PerHour: a.PerHour, Timeout: time.Duration(a.Timeout).String()})
+		out = append(out, hostwire.AllowedAction{Name: n, Argv: a.Argv, PerHour: a.PerHour, Timeout: time.Duration(a.Timeout).String(), Class: a.Class})
 	}
 	return out
 }

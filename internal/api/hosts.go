@@ -24,6 +24,7 @@ func (s *Server) hostRoutes(m *http.ServeMux) {
 	m.Handle("GET /v1/hosts/{name}/executions", s.auth(ActRead, s.hostExecutions))
 	m.Handle("POST /v1/hosts/{name}/enrolment", s.auth(ActHosts, s.hostEnrolment))
 	m.Handle("POST /v1/hosts/{name}/revoke", s.auth(ActHosts, s.hostRevoke))
+	s.hostCheckRoutes(m)
 }
 
 var errNoHostCA = problem(503, "this flotillad has no host CA configured: no host can enrol")

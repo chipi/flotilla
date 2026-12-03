@@ -42,6 +42,15 @@
   {{else}}<p class="gap"><strong>No load for {{$h.Name}}:</strong> {{.ChartsErr}}.</p>{{end}}
   {{end}}
 
+  {{if eq .Tab "check"}}
+  {{with $h.Check}}{{range .Layers}}<section class="card" id="{{.Name}}" aria-labelledby="layer-{{.Name}}">
+    <h2 id="layer-{{.Name}}">{{.Name}} <span class="{{chip (print .Verdict)}}">{{.Verdict}}</span></h2>
+    <ul>{{range .Evidence}}<li><span class="{{chip (print .Verdict)}} chip--small">{{.Verdict}}</span> {{.Text}}</li>{{end}}</ul>
+  </section>{{end}}
+  <p class="footnote">Computed now from what flotillad holds and one metrics query (RFC-0018 §10); <span class="exact">flotilla host check {{$h.Name}}</span> prints the same. An unknown is not a pass. Observe passing does not prove a monitor would open a case, and act passing does not prove a planned action would succeed now.</p>
+  {{else}}<p class="gap"><strong>No layer check for {{$h.Name}}:</strong> a worker link, a revoked host or one never enrolled is not checked.</p>{{end}}
+  {{end}}
+
   {{if eq .Tab "agent"}}
   <section class="card">
     <dl class="facts facts--plain">

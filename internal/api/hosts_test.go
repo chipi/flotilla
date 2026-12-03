@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -246,5 +247,56 @@ func TestHostExecutionsRoute(t *testing.T) {
 	}
 	if c, _ := call(t, ts, "GET", "/v1/hosts/nohost/executions", agentTok, ""); c != 404 {
 		t.Fatalf("an unknown host: %d", c)
+	}
+}
+
+func TestHostCheckRoute(t *testing.T) {
+	ctx := context.Background()
+	srv, ts, _ := hostServer(t)
+	vm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		if !strings.Contains(r.Form.Get("query"), `instance="backup-01:9100"`) {
+			fmt.Fprint(w, `{"status":"success","data":{"result":[]}}`)
+			return
+		}
+		fmt.Fprintf(w, `{"status":"success","data":{"result":[{"metric":{},"value":[0,"%d"]}]}}`, time.Now().Add(-30*time.Second).Unix())
+	}))
+	t.Cleanup(vm.Close)
+	srv.MetricsURL, srv.HostMetrics = vm.URL, map[string]string{"backup-01": "backup-01:9100"}
+	if _, err := enrol(t, srv, "backup-01", mint(t, ts, "backup-01"), "backup-01"); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Store.RecordHostContact(ctx, store.HostContact{Host: "backup-01", Connected: true, ConnectedAt: time.Now(), LastContact: time.Now(),
+		ReadCeiling: "auto", Allowlist: `[{"name":"disk.usage","argv":["/bin/df"],"per_hour":30,"timeout":"10s","class":"read"}]`}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Store.StartHostRead(ctx, store.HostExecution{ID: "case-1-r1", CaseID: "case-1", Host: "backup-01", Action: "disk.usage",
+		Envelope: []byte("x")}, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Store.EndHostExecution(ctx, "case-1-r1", "done", 0, "sha", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	c, out := call(t, ts, "GET", "/v1/hosts/backup-01/check", agentTok, "")
+	if c != 200 || out["verdict"] != "pass" {
+		t.Fatalf("check: %d %v", c, out)
+	}
+	ls, _ := out["layers"].([]any)
+	if len(ls) != 3 || ls[0].(map[string]any)["name"] != "observe" || ls[0].(map[string]any)["verdict"] != "pass" {
+		t.Fatalf("layers: %v", ls)
+	}
+	// the list leaves out a host never enrolled; an unknown name is 404
+	if c, out := call(t, ts, "GET", "/v1/hosts/check", agentTok, ""); c != 200 || len(out["hosts"].([]any)) != 1 {
+		t.Fatalf("list: %d %v", c, out)
+	}
+	if c, _ := call(t, ts, "GET", "/v1/hosts/nohost/check", agentTok, ""); c != 404 {
+		t.Fatalf("an unknown host: %d", c)
+	}
+	// an older agent's next hello (no read_ceiling) keeps what the newer one reported
+	if err := srv.Store.RecordHostContact(ctx, store.HostContact{Host: "backup-01", Connected: true, ConnectedAt: time.Now(), LastContact: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if hs, _ := srv.Store.Hosts(ctx); hs[0].ReadCeiling != "auto" {
+		t.Fatalf("read_ceiling: %q", hs[0].ReadCeiling)
 	}
 }

@@ -52,6 +52,7 @@ type HostState struct {
 	ChainHead   string                   `json:"chain_head"`
 	Ceiling     string                   `json:"ceiling,omitempty"`
 	Allowlist   []hostwire.AllowedAction `json:"allowlist,omitempty"`
+	ReadCeiling string                   `json:"read_ceiling,omitempty"`
 }
 
 // Server is the endpoint.
@@ -206,7 +207,8 @@ func (s *Server) handle(tc *tls.Conn) {
 	}
 	s.conns[host] = c
 	s.state[host] = &HostState{Host: host, Connected: true, Version: hello.Version, ConnectedAt: at, LastContact: at,
-		ClockOffset: hello.Clock.Sub(at), ChainHead: hello.ChainHead, Ceiling: reportedCeiling(hello.Ceiling), Allowlist: hello.Allowlist}
+		ClockOffset: hello.Clock.Sub(at), ChainHead: hello.ChainHead, Ceiling: reportedCeiling(hello.Ceiling), Allowlist: hello.Allowlist,
+		ReadCeiling: reportedReadCeiling(hello.ReadCeiling)}
 	s.mu.Unlock()
 	s.Log.Info("host connected", "host", host, "version", hello.Version, "clock_offset", hello.Clock.Sub(at))
 	s.report(host)
@@ -528,4 +530,12 @@ func (s *Server) Notify(host string, n hostwire.NotifyBody) error {
 func reportedCeiling(c string) string {
 	c, _ = spec.CanonicalLevel(c)
 	return c
+}
+
+// reportedReadCeiling keeps only the two values hostcfg allows: anything else is shown as not reported.
+func reportedReadCeiling(c string) string {
+	if c == "auto" || c == "off" {
+		return c
+	}
+	return ""
 }

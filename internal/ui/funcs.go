@@ -13,11 +13,11 @@ var funcs = template.FuncMap{
 	// chip is a routine or ledger value's voice (DESIGN.md: a status voice, always with its word).
 	"chip": func(status string) string {
 		switch status {
-		case "ok", "file", "auto", "verified":
+		case "ok", "file", "auto", "verified", "pass":
 			return "chip chip--ok"
-		case "running", "skipped", "cancelled", "propose", "escalate", "waiting", "defer", "awaiting_approval", "executing", "checking", "watching":
+		case "running", "skipped", "cancelled", "propose", "escalate", "waiting", "defer", "awaiting_approval", "executing", "checking", "watching", "unknown":
 			return "chip chip--wait"
-		case "error", "timeout", "interrupted", "failed", "escalated", "refuse":
+		case "error", "timeout", "interrupted", "failed", "escalated", "refuse", "fail":
 			return "chip chip--stop"
 		}
 		return "chip chip--neutral"

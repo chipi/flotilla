@@ -1,0 +1,183 @@
+package hostcheck
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chipi/flotilla/internal/store"
+)
+
+var now = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+func at(d time.Duration) string { return now.Add(-d).Format(store.TimeFormat) }
+
+func enrolled() *string { s := at(48 * time.Hour); return &s }
+
+// healthy is a host that passes every layer.
+func healthy() Inputs {
+	return Inputs{
+		Host: store.Host{Name: "web1", EnrolledAt: enrolled(), Connected: true, LastContact: at(time.Second),
+			CertNotAfter: now.Add(60 * 24 * time.Hour).Format(time.RFC3339), ReadCeiling: "auto",
+			Allowlist: `[{"name":"disk.usage","argv":["/bin/df"],"per_hour":30,"timeout":"10s","class":"read"},` +
+				`{"name":"disk.cleanup_known","argv":["/bin/rm"],"per_hour":2,"timeout":"1m0s","class":"write"}]`},
+		Executions: []store.HostExecution{
+			{ID: "c1-x", Action: "disk.cleanup_known", Approved: "propose", Status: "done", SentAt: at(72 * time.Hour)},
+			{ID: "c2-r1", Action: "disk.usage", Approved: "read", Status: "done", SentAt: at(time.Hour)},
+		},
+		Reads:   map[string][]string{"ops/disk-investigate": {"disk.usage"}},
+		Observe: Observation{URL: true, Instance: "web1:9100", Found: true, Age: 20 * time.Second},
+		Now:     now,
+	}
+}
+
+func layer(t *testing.T, r Result, name string) Layer {
+	t.Helper()
+	for _, l := range r.Layers {
+		if l.Name == name {
+			return l
+		}
+	}
+	t.Fatalf("no layer %s in %+v", name, r)
+	return Layer{}
+}
+
+func has(l Layer, v Verdict, sub string) bool {
+	for _, e := range l.Evidence {
+		if e.Verdict == v && strings.Contains(e.Text, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAHealthyHostPassesEveryLayer(t *testing.T) {
+	r := Check(healthy())
+	for _, n := range []string{Observe, Diagnose, Act} {
+		if l := layer(t, r, n); l.Verdict != Pass {
+			t.Errorf("%s: %s, want pass: %+v", n, l.Verdict, l.Evidence)
+		}
+	}
+	if r.Verdict != Pass {
+		t.Errorf("overall %s", r.Verdict)
+	}
+}
+
+func TestObserve(t *testing.T) {
+	cases := []struct {
+		name string
+		o    Observation
+		want Verdict
+		sub  string
+	}{
+		{"no instance", Observation{URL: true}, Unknown, "host_metrics"},
+		{"no metrics url", Observation{Instance: "web1:9100"}, Unknown, "vm_url"},
+		{"query failed", Observation{URL: true, Instance: "web1:9100", Err: "VictoriaMetrics did not answer"}, Unknown, "did not answer"},
+		{"no sample", Observation{URL: true, Instance: "web1:9100"}, Fail, "no node_filesystem_avail_bytes"},
+		{"stale", Observation{URL: true, Instance: "web1:9100", Found: true, Age: 6 * time.Minute}, Fail, "6m0s old"},
+	}
+	for _, c := range cases {
+		in := healthy()
+		in.Observe = c.o
+		l := layer(t, Check(in), Observe)
+		if l.Verdict != c.want || !has(l, c.want, c.sub) {
+			t.Errorf("%s: %s %+v, want %s with %q", c.name, l.Verdict, l.Evidence, c.want, c.sub)
+		}
+	}
+}
+
+func TestDiagnose(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(*Inputs)
+		want Verdict
+		sub  string
+	}{
+		{"disconnected", func(in *Inputs) { in.Host.Connected = false }, Fail, "not connected"},
+		{"revoked", func(in *Inputs) { s := at(time.Hour); in.Host.RevokedAt = &s }, Fail, "revoked"},
+		{"certificate near its end", func(in *Inputs) {
+			in.Host.CertNotAfter = now.Add(6 * 24 * time.Hour).Format(time.RFC3339)
+		}, Fail, "certificate"},
+		{"read_ceiling off", func(in *Inputs) { in.Host.ReadCeiling = "off" }, Fail, "read_ceiling is off"},
+		{"read_ceiling not reported", func(in *Inputs) { in.Host.ReadCeiling = "" }, Unknown, "read_ceiling"},
+		{"a declared read is a write here", func(in *Inputs) { in.Reads["ops/x"] = []string{"disk.cleanup_known"} }, Fail,
+			"disk.cleanup_known is a write"},
+		{"classes not reported", func(in *Inputs) {
+			in.Host.Allowlist = `[{"name":"disk.usage","argv":["/bin/df"],"per_hour":30,"timeout":"10s"}]`
+		}, Unknown, "does not report"},
+		{"no read yet", func(in *Inputs) { in.Executions = in.Executions[:1] }, Unknown, "no read"},
+		{"last read too old", func(in *Inputs) { in.Executions[1].SentAt = at(25 * time.Hour) }, Unknown, "over 24h"},
+		{"last read failed", func(in *Inputs) {
+			in.Executions[1].Status, in.Executions[1].Detail = "refused", "read_ceiling off"
+		}, Fail, "refused"},
+	}
+	for _, c := range cases {
+		in := healthy()
+		c.edit(&in)
+		l := layer(t, Check(in), Diagnose)
+		if l.Verdict != c.want || !has(l, c.want, c.sub) {
+			t.Errorf("%s: %s %+v, want %s with %q", c.name, l.Verdict, l.Evidence, c.want, c.sub)
+		}
+	}
+}
+
+func TestADeclaredReadTheHostDoesNotListIsNotJudged(t *testing.T) {
+	in := healthy()
+	in.Reads["ops/x"] = []string{"gpu.status"}
+	l := layer(t, Check(in), Diagnose)
+	if l.Verdict != Pass || !has(l, Info, "gpu.status") {
+		t.Errorf("%s %+v", l.Verdict, l.Evidence)
+	}
+}
+
+func TestAReadInFlightIsNotTheLastRead(t *testing.T) {
+	in := healthy()
+	in.Executions = append(in.Executions, store.HostExecution{ID: "c3-r", Action: "disk.usage", Approved: "read", Status: store.ExecSent, SentAt: at(0)})
+	if l := layer(t, Check(in), Diagnose); l.Verdict != Pass {
+		t.Errorf("%s %+v", l.Verdict, l.Evidence)
+	}
+}
+
+func TestAct(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(*Inputs)
+		want Verdict
+		sub  string
+	}{
+		{"never run is listed", func(in *Inputs) { in.Executions = in.Executions[1:] }, Pass, "never run"},
+		{"last run failed", func(in *Inputs) { in.Executions[0].Status = "failed" }, Fail, "failed"},
+		{"last run unknown", func(in *Inputs) { in.Executions[0].Status = "unknown" }, Fail, "unknown"},
+		{"precondition false is not a failure", func(in *Inputs) { in.Executions[0].Status = "precondition_false" }, Pass, "precondition_false"},
+		{"an older failure is not the last", func(in *Inputs) {
+			in.Executions = append([]store.HostExecution{{ID: "c0", Action: "disk.cleanup_known", Approved: "propose", Status: "failed",
+				SentAt: at(96 * time.Hour)}}, in.Executions...)
+		}, Pass, "done"},
+		{"classes not reported", func(in *Inputs) {
+			in.Host.Allowlist = `[{"name":"disk.cleanup_known","argv":["/bin/rm"],"per_hour":2,"timeout":"1m0s"}]`
+		}, Unknown, "does not report"},
+		{"no write actions", func(in *Inputs) {
+			in.Host.Allowlist = `[{"name":"disk.usage","argv":["/bin/df"],"per_hour":30,"timeout":"10s","class":"read"}]`
+		}, Pass, "no write action"},
+	}
+	for _, c := range cases {
+		in := healthy()
+		c.edit(&in)
+		l := layer(t, Check(in), Act)
+		if l.Verdict != c.want || !has(l, c.want, c.sub) && !has(l, Info, c.sub) {
+			t.Errorf("%s: %s %+v, want %s with %q", c.name, l.Verdict, l.Evidence, c.want, c.sub)
+		}
+	}
+}
+
+func TestTheOverallVerdictIsTheWorstLayer(t *testing.T) {
+	in := healthy()
+	in.Host.ReadCeiling = ""
+	if r := Check(in); r.Verdict != Unknown {
+		t.Errorf("one unknown: %s", r.Verdict)
+	}
+	in.Observe = Observation{URL: true, Instance: "web1:9100"}
+	if r := Check(in); r.Verdict != Fail {
+		t.Errorf("a fail and an unknown: %s", r.Verdict)
+	}
+}
