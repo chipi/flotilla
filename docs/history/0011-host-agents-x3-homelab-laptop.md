@@ -4,8 +4,8 @@
 **Operator:** Marko Dragoljevic
 **Agent:** Claude Code (Opus 5.5), the flotilla session, with the homelab session on the mini
 **Outcome:** the same `flotilla-host` build runs on three hosts (the X3, the mini and the laptop),
-each with its own config from the fleets repo, connected to flotillad at sha-5605d8c; `mini` is revoked. The
-diagnose layer is not wired yet. Follows [0010](0010-operator-fleet-blocks-disk-perf.md).
+each with its own config from the fleets repo, connected to flotillad at sha-5605d8c; `mini` is
+revoked. The diagnose layer is not wired yet. Follows [0010](0010-operator-fleet-blocks-disk-perf.md).
 
 ## What the operator pointed at
 
