@@ -1485,9 +1485,10 @@ cp "$WORK/config/host-ca/root.crt" "$WORK/host/root.crt"
 # one harmless unprivileged action and one privileged (sudo /bin/true), so the sudoers path runs too;
 # host.true once an hour, so H9c's second one is refused by the host's own rate limit
 cat > "$WORK/host/config.json" <<EOF
-{"host": "e2e-host", "user": "_flotilla", "ceiling": "propose",
+{"host": "e2e-host", "user": "_flotilla", "ceiling": "propose", "read_ceiling": "auto",
  "signing_keys": {"e2e1": "$SIGNPUB"},
  "actions": {
+   "disk.usage": {"class": "read", "argv": ["/usr/bin/df", "-h"], "params": {}, "per_hour": 2, "timeout": "5s"},
    "host.true": {"argv": ["/bin/true"], "params": {"host": {"kind": "this_host"}}, "per_hour": 1, "timeout": "10s"},
    "host.true_root": {"argv": ["/usr/bin/sudo", "-n", "/bin/true"], "params": {"host": {"kind": "this_host"}}, "per_hour": 5, "timeout": "10s"}}}
 EOF
@@ -1675,6 +1676,24 @@ AUD="$($D exec -i flotillad /usr/local/bin/flotilla host audit e2e-host --log - 
 sed '0,/"status":"done"/s//"status":"failed"/' "$WORK/host-audit.jsonl" > "$WORK/host-audit-tampered.jsonl"
 AUD="$($D exec -i flotillad /usr/local/bin/flotilla host audit e2e-host --log - < "$WORK/host-audit-tampered.jsonl" 2>&1)"; ARC=$?
 [ $ARC = 1 ] && echo "$AUD" | grep >/dev/null "^AUDIT FAIL" && ok "a rewritten copy of the host's log fails the audit" || bad "tampered audit: rc=$ARC $AUD"
+# RFC-0018 §10: the host check and the operator's probe read, on the real agent
+PR="$(agent host probe e2e-host disk.usage 2>&1)"; PRC=$?
+[ $PRC != 0 ] && echo "$PR" | grep >/dev/null "HTTP 403" && ok "an agent's probe read is refused (403)" || bad "an agent's probe: rc=$PRC $PR"
+PR="$(cli host probe e2e-host host.true 2>&1)"; PRC=$?
+[ $PRC != 0 ] && echo "$PR" | grep >/dev/null "HTTP 403.*host.true is a write action" && ok "a probe of a write action is refused before anything is sent" || bad "a write probe: rc=$PRC $PR"
+PR="$(cli host probe e2e-host disk.usage 2>&1)"; PRC=$?
+[ $PRC = 0 ] && echo "$PR" | grep >/dev/null "^Filesystem" && echo "$PR" | grep >/dev/null "^PROBE PASS: disk.usage on e2e-host (execution probe-[0-9a-f]*)" \
+  && ok "an operator's probe read ran df on the host as _flotilla (PROBE PASS), with no case" || bad "the probe: rc=$PRC $PR"
+cli events -n 50 2>&1 | grep >/dev/null "host.probe .*host:e2e-host .*probe read disk.usage on e2e-host (execution probe-[0-9a-f]*): done, output sha256 [0-9a-f]\{64\}" \
+  && ok "the probe is a host.probe event with the output's hash" || bad "host.probe event: $(cli events -n 50 2>&1 | grep probe)"
+HC="$(cli host check e2e-host 2>&1)"; HCR=$?
+# observe: no host_metrics instance here; act: host.true's last execution was refused by the host's own hourly limit (H2 above)
+[ $HCR = 1 ] && echo "$HC" | grep >/dev/null "^  observe   unknown" && echo "$HC" | grep >/dev/null "^  diagnose  pass" \
+  && echo "$HC" | grep >/dev/null "read_ceiling is auto" && echo "$HC" | grep >/dev/null "the last read (disk.usage probe-" \
+  && echo "$HC" | grep >/dev/null "^  act       fail" && echo "$HC" | grep >/dev/null "host.true: last ran .*refused" \
+  && echo "$HC" | grep >/dev/null "^HOST CHECK FAIL: e2e-host fail (of 1 hosts)" \
+  && ok "flotilla host check: observe unknown (no instance), diagnose pass on the probe and the reported read_ceiling and class, act fail on host.true's refusal" \
+  || bad "host check: rc=$HCR $HC"
 $D restart flotillad >/dev/null
 for i in $(seq 1 30); do cli health >/dev/null 2>&1 && break; sleep 2; done
 for i in $(seq 1 30); do [ "$(hostlog | grep -c '"msg":"connected to flotillad"')" -ge 2 ] && break; sleep 1; done
