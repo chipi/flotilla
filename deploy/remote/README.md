@@ -103,8 +103,9 @@ The tailnet must let this machine reach `flotilla-hosts:8487` (the tailnet's pol
 
 - **`remote worker refused: its version is not flotillad's`:** set `FLOTILLA_TAG`
   to flotillad's. It logs at ERROR once per (worker version, flotillad version) pair, and once at
-  INFO when the worker is accepted again; the Hosts page shows the mismatch as long as it lasts. The control-plane host's
-  `deploy.sh` ends with a `WARN remote worker … refused` line for each one (the deploy still passes: the machines upgrade after it).
+  INFO when the worker is accepted again; the Hosts page shows the mismatch as long as it lasts.
+  The control-plane host's `deploy.sh` ends with a `WARN remote worker … refused` line for each
+  one (the deploy still passes: the machines upgrade after it).
 - **No connection:** from the machine, `bash -c 'echo > /dev/tcp/flotilla-hosts.<tailnet>/8487'`;
   refused means the tailnet ACL.
 - **A routine's network denied:** `docker logs flotilla-remote-egress | grep '"allow":false'`; add the
