@@ -59,15 +59,34 @@ var (
 // BinPath is where the install puts the binary (deploy/host/remote-install.sh): the updater replaces it.
 const BinPath = "/usr/local/libexec/flotilla-host/flotilla-host"
 
-// followFile, in a link's state, holds flotillad's version after a refusal for the link's (deploy/remote/follow.sh reads it).
+// followFile, in a link's state, holds flotillad's version after a refusal for the link's (deploy/remote/follow.sh reads it)
+// when the link has no -follow directory.
 const followFile = "flotillad-version"
 
 type opts struct {
 	config, state, audit, addr, serverName, root string
 	heartbeat                                    time.Duration
 	// a remote worker's link (RFC-0011)
-	identity, worker, workerURL, workerToken string
-	bin                                      string
+	identity, worker, workerURL, workerToken, follow string
+	bin                                              string
+}
+
+// followPath is where a link writes flotillad's version: <identity>.version in the machine's shared -follow directory,
+// which flotilla-remote-follow.path watches; a systemd path unit cannot watch a file under each link's own state.
+func (o opts) followPath() string {
+	if o.follow != "" {
+		return filepath.Join(o.follow, o.identity+".version")
+	}
+	return filepath.Join(o.state, followFile)
+}
+
+// writeFollow replaces the file whole, by rename, so follow.sh never reads half a version.
+func writeFollow(path, v string) error {
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, []byte(v+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func main() {
@@ -89,6 +108,7 @@ func main() {
 	fs.StringVar(&o.worker, "worker", "", "the worker the link serves, as flotillad.yaml names it")
 	fs.StringVar(&o.workerURL, "worker-url", "", "the worker's own API beside the link, http://...:8081")
 	fs.StringVar(&o.workerToken, "worker-token-file", "", "the worker's token file")
+	fs.StringVar(&o.follow, "follow", "", "the machine's shared directory a link writes flotillad's version to (deploy/remote/follow.sh)")
 	fs.StringVar(&o.bin, "bin", BinPath, "the installed binary (sudoers, update)")
 	fs.Parse(os.Args[2:])
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil)).With("service", "flotilla-host", "version", version)
@@ -246,12 +266,11 @@ func link(o opts, log *slog.Logger) error {
 				return
 			}
 			followed = v
-			tmp := filepath.Join(o.state, followFile+".new")
-			if err := os.WriteFile(tmp, []byte(v+"\n"), 0o600); err != nil || os.Rename(tmp, filepath.Join(o.state, followFile)) != nil {
-				log.Warn("flotillad's version not written for the stack to follow", "version", v)
+			if err := writeFollow(o.followPath(), v); err != nil {
+				log.Warn("flotillad's version not written for the stack to follow", "version", v, "err", err)
 				return
 			}
-			log.Info("flotillad's version written for the stack to follow", "version", v)
+			log.Info("flotillad's version written for the stack to follow", "version", v, "path", o.followPath())
 		}}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

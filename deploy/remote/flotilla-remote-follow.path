@@ -1,9 +1,11 @@
 # Starts flotilla-remote-follow.service when a link writes flotillad's version (follow.sh). A user unit: no root.
+# The wildcard is only in the file name: systemd's inotify watch stops at a wildcard directory, so a glob like
+# state/*/flotillad-version never fires (test_follow.py PathUnit).
 [Unit]
 Description=flotilla's remote stack follows flotillad's version (RFC-0011)
 
 [Path]
-PathExistsGlob=%h/flotilla-remote/state/*/flotillad-version
+PathExistsGlob=%h/flotilla-remote/follow/*.version
 
 [Install]
 WantedBy=default.target

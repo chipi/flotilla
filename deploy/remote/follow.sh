@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The remote stack follows flotillad's version (RFC-0011). A link flotillad refuses for its version writes
-# flotillad's tag to state/<identity>/flotillad-version; flotilla-remote-follow.path starts this, which checks out
+# flotillad's tag to follow/<identity>.version (a link older than its -follow flag: state/<identity>/flotillad-version,
+# which the path unit cannot see but this still reads); flotilla-remote-follow.path starts this, which checks out
 # that commit of main in the deploy checkout, sets FLOTILLA_TAG in .env and restarts flotilla-remote.service.
 # Only a tag of a commit on origin/main is followed; one tried in the last 10 minutes is not tried again.
 # Everything runs inside main, read whole before it starts, so checking out another version of this file mid-run is safe.
@@ -12,7 +13,7 @@ main() {
   local unit="${FLOTILLA_REMOTE_UNIT:-flotilla-remote.service}"
   local env="$remote/.env" tried="$remote/.follow-tried" tag="" f v
 
-  for f in "$remote"/state/*/flotillad-version; do
+  for f in "$remote"/follow/*.version "$remote"/state/*/flotillad-version; do
     [ -f "$f" ] || continue
     v="$(head -c 64 "$f" | tr -d '[:space:]')"
     rm -f "$f"

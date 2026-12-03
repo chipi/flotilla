@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -36,5 +37,24 @@ func TestKeyAndChainFiles(t *testing.T) {
 	}
 	if (opts{addr: "x:1"}).need() == nil || (opts{serverName: "x"}).need() == nil {
 		t.Fatal("ran without -addr or -server-name")
+	}
+}
+
+func TestFollowPath(t *testing.T) {
+	state, follow := t.TempDir(), t.TempDir()
+	o := opts{state: state, follow: follow, identity: "w-bugfix-n"}
+	if err := writeFollow(o.followPath(), "sha-1234567"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(follow, "w-bugfix-n.version"))
+	if err != nil || string(b) != "sha-1234567\n" {
+		t.Fatalf("the follow file: %q %v", b, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(follow, "*.new")); len(left) != 0 {
+		t.Fatalf("a temp file left behind: %v", left)
+	}
+	o.follow = ""
+	if got := o.followPath(); got != filepath.Join(state, followFile) {
+		t.Fatalf("without -follow: %s", got)
 	}
 }

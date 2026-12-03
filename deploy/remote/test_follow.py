@@ -72,6 +72,11 @@ class Follow(unittest.TestCase):
         with open(os.path.join(self.remote, "state", ident, "flotillad-version"), "w") as f:
             f.write(version + "\n")
 
+    def noted(self, ident, version):
+        os.makedirs(os.path.join(self.remote, "follow"), exist_ok=True)
+        with open(os.path.join(self.remote, "follow", ident + ".version"), "w") as f:
+            f.write(version + "\n")
+
     def follow(self):
         return sh(["bash", FOLLOW], env=self.env, check=False)
 
@@ -135,11 +140,30 @@ class Follow(unittest.TestCase):
         self.assertIn("tried in the last 10 minutes", r.stdout)
         self.assertEqual(self.left(), [])
 
+    def test_follows_a_note_in_the_follow_directory(self):
+        self.noted("w-bugfix", f"sha-{self.main}")
+        r = self.follow()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.tag(), f"sha-{self.main}")
+        self.assertEqual(self.restarts(), ["--user restart flotilla-remote.service"])
+        self.assertEqual(os.listdir(os.path.join(self.remote, "follow")), [])
+
     def test_nothing_written_does_nothing(self):
         r = self.follow()
         self.assertEqual(r.returncode, 0)
         self.assertIn("nothing to follow", r.stdout)
         self.assertEqual(self.restarts(), [])
+
+
+class PathUnit(unittest.TestCase):
+    # systemd watches a path's directories with inotify, which stops at the first wildcard: a glob in a directory
+    # (state/*/flotillad-version) never sees a file written under it, so the stack never followed (2026-12-03).
+    def test_no_wildcard_in_a_watched_directory(self):
+        with open(os.path.join(HERE, "flotilla-remote-follow.path")) as f:
+            paths = [l.split("=", 1)[1].strip() for l in f if l.startswith("Path")]
+        self.assertTrue(paths)
+        for p in paths:
+            self.assertFalse(any(c in os.path.dirname(p) for c in "*?["), p)
 
 
 if __name__ == "__main__":

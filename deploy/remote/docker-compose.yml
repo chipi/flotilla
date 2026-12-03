@@ -108,36 +108,39 @@ services:
     container_name: flotilla-remote-link-bugfix
     command: ["link", "-identity", "w-bugfix-${FLOTILLA_NODE:?set FLOTILLA_NODE}", "-worker", "bugfix",
               "-worker-url", "http://worker-bugfix:8081", "-worker-token-file", "/run/flotilla/worker.token",
-              "-state", "/state", "-root", "/run/flotilla/root.crt",
+              "-state", "/state", "-follow", "/follow", "-root", "/run/flotilla/root.crt",
               "-addr", "${FLOTILLA_HOSTS_ADDR:?set FLOTILLA_HOSTS_ADDR}", "-server-name", "${FLOTILLA_HOSTS_NAME:?set FLOTILLA_HOSTS_NAME}"]
     volumes:
       - ${FLOTILLA_REMOTE}/state/w-bugfix:/state
       - ${FLOTILLA_REMOTE}/secrets/worker-bugfix.token:/run/flotilla/worker.token:ro
       - ${FLOTILLA_REMOTE}/root.crt:/run/flotilla/root.crt:ro
+      - ${FLOTILLA_REMOTE}/follow:/follow
 
   link-bugfix-act:
     <<: *link
     container_name: flotilla-remote-link-bugfix-act
     command: ["link", "-identity", "w-bugfix-act-${FLOTILLA_NODE}", "-worker", "bugfix-act",
               "-worker-url", "http://worker-bugfix-act:8081", "-worker-token-file", "/run/flotilla/worker.token",
-              "-state", "/state", "-root", "/run/flotilla/root.crt",
+              "-state", "/state", "-follow", "/follow", "-root", "/run/flotilla/root.crt",
               "-addr", "${FLOTILLA_HOSTS_ADDR}", "-server-name", "${FLOTILLA_HOSTS_NAME}"]
     volumes:
       - ${FLOTILLA_REMOTE}/state/w-bugfix-act:/state
       - ${FLOTILLA_REMOTE}/secrets/worker-bugfix-act.token:/run/flotilla/worker.token:ro
       - ${FLOTILLA_REMOTE}/root.crt:/run/flotilla/root.crt:ro
+      - ${FLOTILLA_REMOTE}/follow:/follow
 
   link-bugfix-fix:
     <<: *link
     container_name: flotilla-remote-link-bugfix-fix
     command: ["link", "-identity", "w-bugfix-fix-${FLOTILLA_NODE}", "-worker", "bugfix-fix",
               "-worker-url", "http://worker-bugfix-fix:8081", "-worker-token-file", "/run/flotilla/worker.token",
-              "-state", "/state", "-root", "/run/flotilla/root.crt",
+              "-state", "/state", "-follow", "/follow", "-root", "/run/flotilla/root.crt",
               "-addr", "${FLOTILLA_HOSTS_ADDR}", "-server-name", "${FLOTILLA_HOSTS_NAME}"]
     volumes:
       - ${FLOTILLA_REMOTE}/state/w-bugfix-fix:/state
       - ${FLOTILLA_REMOTE}/secrets/worker-bugfix-fix.token:/run/flotilla/worker.token:ro
       - ${FLOTILLA_REMOTE}/root.crt:/run/flotilla/root.crt:ro
+      - ${FLOTILLA_REMOTE}/follow:/follow
 
   egress:
     <<: *hardening
