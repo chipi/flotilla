@@ -184,8 +184,11 @@ taken. `unknown` is never shown as a pass.
 | Act | every write action on the host's allowlist has no failed last execution; an action never run is listed, not failed | each write action with its last execution's status and time |
 
 The agent's hello gains each action's class and the host's `read_ceiling` (an added field: flotillad
-is deployed before the agents are upgraded). An agent that does not report them leaves those cells
-`unknown`.
+is deployed before the agents are upgraded). An agent that does not report them needs no upgrade
+for its host to pass (amended 2026-12-03): a read that ran within 24 hours shows the host runs reads,
+as `read_ceiling: auto` would, and flotillad's own registry names the writes it plans. With no such
+read, `read_ceiling` stays `unknown`; an action of no reported class that the registry does not name
+is listed, not judged.
 
 - **Where it is computed:** in flotillad, from what it already holds (the hosts table, the agent's
   allowlist as reported at connection, the loaded routines, the executions) and one metrics query

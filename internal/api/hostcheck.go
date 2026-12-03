@@ -47,6 +47,12 @@ func (s *Server) HostCheckResults(ctx context.Context, name string) ([]hostcheck
 			}
 		}
 	}
+	writes := map[string]bool{}
+	if s.Registry != nil {
+		for _, a := range s.Registry.Actions() {
+			writes[a] = true
+		}
+	}
 	out := []hostcheck.Result{}
 	for _, h := range hs {
 		if hostca.WorkerIdentityRe.MatchString(h.Name) || name != "" && h.Name != name || name == "" && (h.RevokedAt != nil || h.EnrolledAt == nil) {
@@ -56,7 +62,7 @@ func (s *Server) HostCheckResults(ctx context.Context, name string) ([]hostcheck
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, hostcheck.Check(hostcheck.Inputs{Host: h, Executions: xs, Reads: reads,
+		out = append(out, hostcheck.Check(hostcheck.Inputs{Host: h, Executions: xs, Reads: reads, Writes: writes,
 			Observe: s.observeHost(ctx, h), Now: time.Now().UTC()}))
 	}
 	if name != "" && len(out) == 0 {

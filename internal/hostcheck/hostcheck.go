@@ -70,6 +70,7 @@ type Inputs struct {
 	Host       store.Host
 	Executions []store.HostExecution // flotillad's record of the host's executions, oldest first
 	Reads      map[string][]string   // each enabled routine's declared HOST_READS, by routine id
+	Writes     map[string]bool       // flotillad's registry: the actions it plans as writes
 	Observe    Observation
 	Now        time.Time
 }
@@ -170,16 +171,20 @@ func diagnose(in Inputs) Layer {
 	} else {
 		ls = append(ls, Line{Pass, "the certificate ends " + t.UTC().Format(time.RFC3339)})
 	}
-	switch h.ReadCeiling {
-	case "auto":
+	last := lastRead(in)
+	switch {
+	case h.ReadCeiling == "auto":
 		ls = append(ls, Line{Pass, "read_ceiling is auto"})
-	case "off":
+	case h.ReadCeiling == "off":
 		ls = append(ls, Line{Fail, "read_ceiling is off: the host runs no read"})
+	case last.Verdict == Pass:
+		// an agent older than RFC-0018 §10 does not report it; a read it ran shows it the way the report would
+		ls = append(ls, Line{Pass, "the agent does not report its read_ceiling; the last read ran, so this host runs reads"})
 	default:
-		ls = append(ls, Line{Unknown, "the agent does not report its read_ceiling (an agent older than RFC-0018 §10)"})
+		ls = append(ls, Line{Unknown, "the agent does not report its read_ceiling, and no read ran in the last day to show it"})
 	}
 	ls = append(ls, declaredReads(in)...)
-	ls = append(ls, lastRead(in))
+	ls = append(ls, last)
 	return decided(Diagnose, ls)
 }
 
@@ -200,7 +205,7 @@ func declaredReads(in Inputs) []Line {
 			case !listed:
 				ls = append(ls, Line{Info, fmt.Sprintf("%s declares %s: not on this host", r, n)})
 			case a.Class == "":
-				ls = append(ls, Line{Unknown, fmt.Sprintf("%s declares %s: the agent does not report its class", r, n)})
+				ls = append(ls, Line{Info, fmt.Sprintf("%s declares %s: the agent does not report its class; the last read shows whether the host runs it", r, n)})
 			case a.Class == "read":
 				ls = append(ls, Line{Pass, fmt.Sprintf("%s declares %s: a read here", r, n)})
 			default:
@@ -247,11 +252,12 @@ func act(in Inputs) Layer {
 	var ls []Line
 	writes := 0
 	for _, n := range names {
-		switch as[n].Class {
-		case "read":
+		switch c := as[n].Class; {
+		case c == "read":
 			continue
-		case "":
-			ls = append(ls, Line{Unknown, n + ": the agent does not report its class"})
+		case c == "" && !in.Writes[n]:
+			// an older agent: a write flotillad plans is in its registry; anything else it never sends as a write
+			ls = append(ls, Line{Info, n + ": the agent does not report its class, and flotillad's registry plans no write by that name"})
 			continue
 		}
 		writes++

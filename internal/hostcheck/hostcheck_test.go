@@ -99,12 +99,12 @@ func TestDiagnose(t *testing.T) {
 			in.Host.CertNotAfter = now.Add(6 * 24 * time.Hour).Format(time.RFC3339)
 		}, Fail, "certificate"},
 		{"read_ceiling off", func(in *Inputs) { in.Host.ReadCeiling = "off" }, Fail, "read_ceiling is off"},
-		{"read_ceiling not reported", func(in *Inputs) { in.Host.ReadCeiling = "" }, Unknown, "read_ceiling"},
+		{"read_ceiling not reported, no read to show it", func(in *Inputs) { in.Host.ReadCeiling = ""; in.Executions = in.Executions[:1] }, Unknown, "read_ceiling"},
 		{"a declared read is a write here", func(in *Inputs) { in.Reads["ops/x"] = []string{"disk.cleanup_known"} }, Fail,
 			"disk.cleanup_known is a write"},
 		{"classes not reported", func(in *Inputs) {
 			in.Host.Allowlist = `[{"name":"disk.usage","argv":["/bin/df"],"per_hour":30,"timeout":"10s"}]`
-		}, Unknown, "does not report"},
+		}, Pass, "ran"},
 		{"no read yet", func(in *Inputs) { in.Executions = in.Executions[:1] }, Unknown, "no read"},
 		{"last read too old", func(in *Inputs) { in.Executions[1].SentAt = at(25 * time.Hour) }, Unknown, "over 24h"},
 		{"last read failed", func(in *Inputs) {
@@ -155,7 +155,11 @@ func TestAct(t *testing.T) {
 		}, Pass, "done"},
 		{"classes not reported", func(in *Inputs) {
 			in.Host.Allowlist = `[{"name":"disk.cleanup_known","argv":["/bin/rm"],"per_hour":2,"timeout":"1m0s"}]`
-		}, Unknown, "does not report"},
+		}, Pass, "does not report"},
+		{"a registry write with no class reported", func(in *Inputs) {
+			in.Host.Allowlist = `[{"name":"disk.cleanup_known","argv":["/bin/rm"],"per_hour":2,"timeout":"1m0s"}]`
+			in.Writes = map[string]bool{"disk.cleanup_known": true}
+		}, Pass, "last ran"},
 		{"no write actions", func(in *Inputs) {
 			in.Host.Allowlist = `[{"name":"disk.usage","argv":["/bin/df"],"per_hour":30,"timeout":"10s","class":"read"}]`
 		}, Pass, "no write action"},
@@ -172,12 +176,39 @@ func TestAct(t *testing.T) {
 
 func TestTheOverallVerdictIsTheWorstLayer(t *testing.T) {
 	in := healthy()
-	in.Host.ReadCeiling = ""
+	in.Host.ReadCeiling, in.Executions = "", in.Executions[:1] // nothing shows reads run
 	if r := Check(in); r.Verdict != Unknown {
 		t.Errorf("one unknown: %s", r.Verdict)
 	}
 	in.Observe = Observation{URL: true, Instance: "web1:9100"}
 	if r := Check(in); r.Verdict != Fail {
 		t.Errorf("a fail and an unknown: %s", r.Verdict)
+	}
+}
+
+// An agent older than RFC-0018 §10 reports no class and no read_ceiling. flotillad judges from what it holds: a read that ran
+// proves the host runs reads, and its own registry names the writes. The agent needs no upgrade for its host to pass.
+func TestAnOlderAgentIsJudgedFromWhatFlotilladHolds(t *testing.T) {
+	in := healthy()
+	in.Host.ReadCeiling = ""
+	in.Host.Allowlist = `[{"name":"disk.usage","argv":["/bin/df"],"per_hour":30,"timeout":"10s"},` +
+		`{"name":"disk.cleanup_known","argv":["/bin/rm"],"per_hour":2,"timeout":"1m0s"},` +
+		`{"name":"gpu.status","argv":["/bin/nvidia-smi"],"per_hour":30,"timeout":"10s"}]`
+	in.Writes = map[string]bool{"disk.cleanup_known": true}
+	r := Check(in)
+	d, a := layer(t, r, Diagnose), layer(t, r, Act)
+	if d.Verdict != Pass || !has(d, Pass, "the last read ran, so this host runs reads") {
+		t.Errorf("diagnose: %s %+v", d.Verdict, d.Evidence)
+	}
+	if a.Verdict != Pass || !has(a, Pass, "disk.cleanup_known: last ran") || !has(a, Info, "gpu.status: the agent does not report its class") {
+		t.Errorf("act: %s %+v", a.Verdict, a.Evidence)
+	}
+	if r.Verdict != Pass {
+		t.Errorf("overall %s", r.Verdict)
+	}
+	// with no read in the last day, nothing shows that reads run: unknown, never a pass
+	in.Executions = in.Executions[:1]
+	if d := layer(t, Check(in), Diagnose); d.Verdict != Unknown {
+		t.Errorf("no read: %s %+v", d.Verdict, d.Evidence)
 	}
 }
