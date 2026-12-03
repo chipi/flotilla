@@ -84,6 +84,7 @@ FAKE_DOCKER = textwrap.dedent("""\
             else echo "host agent builds: signed for linux/amd64"; fi
             echo "CHECK PASS";;
           stop) : > "$STUB_CFG/running";;
+          ps) cat "$STUB_CFG/names" 2>/dev/null;;
           up)
             # the engine dropped mid-up (2026-11-20): it exits 1 and nothing new runs; or it exits 0 and the old one still runs
             [ "${STUB_UP_FAIL:-}" = "$tag" ] && { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2; exit 1; }
@@ -101,8 +102,13 @@ FAKE_DOCKER = textwrap.dedent("""\
         esac
         exit 0;;
       inspect)
+        # STUB_CFG/names: the project's containers, one name a line (compose ps), renamed in place
+        if [ "$2" = --type ]; then grep -qx -- "$4" "$STUB_CFG/names" 2>/dev/null; exit $?; fi
         t="$(cat "$STUB_CFG/running" 2>/dev/null)"
         [ -n "$t" ] && echo "ghcr.io/chipi/flotilla-flotillad:$t"; exit 0;;
+      rename)
+        { grep -vx -- "$2" "$STUB_CFG/names"; echo "$3"; } > "$STUB_CFG/names.new"; mv "$STUB_CFG/names.new" "$STUB_CFG/names"
+        exit 0;;
       exec)
         t="$(cat "$STUB_CFG/running" 2>/dev/null)"
         healthy() { [ -n "$t" ] && [ ! -f "$(tagfile "$t" unhealthy)" ] && ! refuses "$t"; }
@@ -260,6 +266,31 @@ class DeployUpTest(DeployBase):
         self.assertIn("compose up exited 1 (try 1 of 3)", r.stdout)
         self.assertIn(f"DEPLOY PASS ({self.new})", r.stdout)
         self.assertEqual(self.running(), self.new)
+
+    def names(self, *names):
+        p = os.path.join(self.stub, "names")
+        if names:
+            with open(p, "w") as f:
+                f.write("".join(n + "\n" for n in names))
+        with open(p) as f:
+            return sorted(f.read().split())
+
+    def test_a_container_left_under_composes_temporary_name_gets_its_name_back(self):
+        # 2026-12-03: an up stopped mid-replace (a stop the engine never confirmed); the retry only started the new containers,
+        # left as <old id>_<name>, and deploy_fleets.sh's `docker exec flotilla-worker-triage` found nothing
+        self.names("flotillad", "fbcfa1f3d042_flotilla-worker-triage", "39615e74e14e_flotilla-worker-triage-shadow")
+        r = self.deploy(self.new)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.names(), ["flotilla-worker-triage", "flotilla-worker-triage-shadow", "flotillad"])
+        self.assertIn("WARN container fbcfa1f3d042_flotilla-worker-triage renamed flotilla-worker-triage", r.stdout)
+        self.assertIn(f"DEPLOY PASS ({self.new})", r.stdout)
+
+    def test_a_temporary_name_whose_plain_name_is_taken_is_left_and_said(self):
+        self.names("flotillad", "flotilla-egress", "1f2cfbf61500_flotilla-egress")
+        r = self.deploy(self.new)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.names(), ["1f2cfbf61500_flotilla-egress", "flotilla-egress", "flotillad"])
+        self.assertIn("WARN container 1f2cfbf61500_flotilla-egress not renamed: flotilla-egress exists", r.stdout)
 
     def test_the_rollback_up_the_engine_drops_once_still_brings_the_old_tag_back(self):
         # 2026-11-21 02:12Z: the new tag's up failed, then the rollback's up dropped too and flotillad was left created, not started

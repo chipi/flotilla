@@ -171,11 +171,30 @@ up_tag() {
   for n in $(seq 1 "$UP_TRIES"); do
     compose "$t" up -d --remove-orphans 2>&1 | sed 's/^/   /'
     rc=${PIPESTATUS[0]}
-    [ "$rc" = 0 ] && return 0
+    [ "$rc" = 0 ] && break
     say "compose up exited $rc (try $n of $UP_TRIES)"
     [ "$n" -lt "$UP_TRIES" ] && sleep "$UP_SLEEP"
   done
+  unprefix "$t"
   return "$rc"
+}
+
+# unprefix TAG: an up stopped mid-replace leaves the new container under compose's temporary <old id>_<name>, and an up that
+# recreates nothing never renames it (2026-12-03: ten, after a stop the engine did not confirm in time), so `docker exec <name>`
+# (deploy_fleets.sh) finds nothing. Each gets its name back, unless another container holds that name.
+unprefix() {
+  local n plain
+  while IFS= read -r n; do
+    [[ "$n" =~ ^[0-9a-f]{12}_(.+)$ ]] || continue
+    plain="${BASH_REMATCH[1]}"
+    if docker inspect --type container "$plain" >/dev/null 2>&1; then
+      say "WARN container $n not renamed: $plain exists"
+    elif docker rename "$n" "$plain"; then
+      say "WARN container $n renamed $plain (a compose up stopped mid-replace)"
+    else
+      say "WARN container $n not renamed"
+    fi
+  done < <(compose "$1" ps -a --format '{{.Name}}' 2>/dev/null)
 }
 
 # wait_healthy [TAG]: flotillad answers and its workers are ok, and (with TAG) it is TAG's flotillad: a healthy
