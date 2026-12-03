@@ -33,6 +33,28 @@ var errRenewed = errors.New("renewed")
 // RenewBefore: the agent asks for its next certificate when its current one has less than this left.
 const RenewBefore = 10 * 24 * time.Hour
 
+// renewal asks for the next certificate once a session, at the connection or at any heartbeat after it:
+// flotillad cuts a session off at its certificate's end, and an expired certificate cannot renew (only a
+// new enrolment brings the host back), so a connection that stays up for weeks must not wait for the next.
+type renewal struct {
+	notAfter time.Time
+	key      ed25519.PrivateKey
+	name     string
+	asked    bool
+}
+
+func (r *renewal) due(s *session, now time.Time) error {
+	if r.asked || r.notAfter.Sub(now) >= RenewBefore {
+		return nil
+	}
+	csr, err := hostca.HostRequest(r.key, r.name)
+	if err != nil {
+		return err
+	}
+	r.asked = true
+	return s.write(hostwire.Renew, hostwire.RenewBody{CSR: csr})
+}
+
 // Executor runs a signed execution on this host (hostexec.Executor).
 type Executor interface {
 	Handle(ctx context.Context, raw []byte) hostexec.Result
@@ -237,14 +259,9 @@ func (a *Agent) session(ctx context.Context) error {
 	}
 	nc.SetReadDeadline(time.Time{})
 	a.Log.Info("connected to flotillad", "addr", a.Addr, "certificate_until", chain[0].NotAfter)
-	if chain[0].NotAfter.Sub(a.now()) < RenewBefore {
-		csr, err := hostca.HostRequest(a.Key, a.Host)
-		if err != nil {
-			return err
-		}
-		if err := s.write(hostwire.Renew, hostwire.RenewBody{CSR: csr}); err != nil {
-			return err
-		}
+	ren := &renewal{notAfter: chain[0].NotAfter, key: a.Key, name: a.Host}
+	if err := ren.due(s, a.now()); err != nil {
+		return err
 	}
 	beats := make(chan error, 1)
 	var logs <-chan hostwire.LogBody
@@ -261,7 +278,11 @@ func (a *Agent) session(ctx context.Context) error {
 		for {
 			select {
 			case <-t.C:
-				if err := s.write(hostwire.Heartbeat, hostwire.HeartbeatBody{Clock: a.now().UTC(), ChainHead: a.Exec.ChainHead()}); err != nil {
+				err := s.write(hostwire.Heartbeat, hostwire.HeartbeatBody{Clock: a.now().UTC(), ChainHead: a.Exec.ChainHead()})
+				if err == nil {
+					err = ren.due(s, a.now())
+				}
+				if err != nil {
 					beats <- err
 					nc.Close()
 					return

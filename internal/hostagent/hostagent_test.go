@@ -478,3 +478,18 @@ func TestHelloCeilingShadowIsStoredAsRecord(t *testing.T) {
 		return len(hs) == 1 && hs[0].Ceiling == "record"
 	})
 }
+
+// An agent that stays connected renews while connected, at a heartbeat: flotillad cuts a session off at its
+// certificate's expiry, and an expired certificate cannot renew, so waiting for the next connection could
+// lock the host out.
+func TestRenewalWhileConnected(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent(t, "host-01", &fakeExec{})
+	old, _ := a.LoadChain()
+	var shift atomic.Int64
+	a.Now = func() time.Time { return time.Now().Add(time.Duration(shift.Load())) }
+	run(t, a)
+	waitFor(t, "the agent to connect", connected(w, "host-01"))
+	shift.Store(int64(25 * 24 * time.Hour)) // 5 days left, on the open connection
+	waitFor(t, "a renewal on the open connection", func() bool { b, _ := a.LoadChain(); return string(b) != string(old) })
+}

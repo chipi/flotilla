@@ -134,9 +134,12 @@ Every host needs reinstalling, over SSH.
 
 ## A host's certificate
 
-**Normally nothing to do.** The agent renews its certificate over its connection when less than
-10 days of its 30 are left. flotillad raises a `certificate_expiring` host alert when less than 7
-days are left, so the alert means renewal has not worked for three days.
+**Normally nothing to do.** The agent, and a remote worker's link alike, renews its certificate over
+its connection when less than 10 days of its 30 are left: when it connects, or at the next heartbeat
+of a connection that stays up. flotillad checks the certificate at every heartbeat and cuts the
+connection off at its end, and an expired certificate cannot renew, so renewal never waits for a
+reconnect. flotillad raises a `certificate_expiring` host alert when less than 7 days are left, so
+the alert means renewal has not worked for three days.
 
 **The certificate expired** (the host was off for more than 30 days, or renewal kept failing): the
 agent cannot connect. Enrol it again; it keeps its key:

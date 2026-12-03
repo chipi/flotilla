@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -244,4 +245,19 @@ func TestRemoteCancelRefusals(t *testing.T) {
 	if len(local.stops) != 0 {
 		t.Fatalf("a refused cancel reached the worker: %v", local.stops)
 	}
+}
+
+// A worker link renews on its open connection too, at a heartbeat, before its certificate's end.
+func TestLinkRenewalWhileConnected(t *testing.T) {
+	w := remoteWorld(t)
+	l := w.workerLink(t, "w-bugfix-worker-host", "bugfix", "v1", &fakeLocal{})
+	old, _ := l.LoadChain()
+	var shift atomic.Int64
+	l.Now = func() time.Time { return time.Now().Add(time.Duration(shift.Load())) }
+	runLink(t, l)
+	r := hostlink.RemoteRunner{S: w.link, Worker: "bugfix"}
+	waitFor(t, "the link", r.Available)
+	shift.Store(int64(25 * 24 * time.Hour))
+	waitFor(t, "a renewal on the open connection", func() bool { b, _ := l.LoadChain(); return string(b) != string(old) })
+	waitFor(t, "the link back on its new certificate", r.Available)
 }

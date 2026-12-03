@@ -22,7 +22,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/chipi/flotilla/internal/hostca"
 	"github.com/chipi/flotilla/internal/hostwire"
 	"github.com/chipi/flotilla/internal/worker"
 )
@@ -47,6 +46,7 @@ type Link struct {
 	Local      LocalWorker
 	Heartbeat  time.Duration
 	Log        *slog.Logger
+	Now        func() time.Time
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
@@ -136,7 +136,7 @@ func (l *Link) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	chain, err := checkChain(pemChain, l.Root, l.Identity, l.Key, time.Now())
+	chain, err := checkChain(pemChain, l.Root, l.Identity, l.Key, l.now())
 	if err != nil {
 		return fmt.Errorf("this link's certificate: %w", err)
 	}
@@ -183,14 +183,9 @@ func (l *Link) session(ctx context.Context) error {
 	for _, rb := range pending {
 		l.deliver(rb)
 	}
-	if chain[0].NotAfter.Sub(time.Now()) < RenewBefore {
-		csr, err := hostca.HostRequest(l.Key, l.Identity)
-		if err != nil {
-			return err
-		}
-		if err := s.write(hostwire.Renew, hostwire.RenewBody{CSR: csr}); err != nil {
-			return err
-		}
+	ren := &renewal{notAfter: chain[0].NotAfter, key: l.Key, name: l.Identity}
+	if err := ren.due(s, l.now()); err != nil {
+		return err
 	}
 	beats := make(chan error, 1)
 	go func() {
@@ -199,7 +194,11 @@ func (l *Link) session(ctx context.Context) error {
 		for {
 			select {
 			case <-t.C:
-				if err := s.write(hostwire.Heartbeat, hostwire.HeartbeatBody{Clock: time.Now().UTC()}); err != nil {
+				err := s.write(hostwire.Heartbeat, hostwire.HeartbeatBody{Clock: l.now().UTC()})
+				if err == nil {
+					err = ren.due(s, l.now())
+				}
+				if err != nil {
 					beats <- err
 					nc.Close()
 					return
@@ -253,7 +252,7 @@ func (l *Link) session(ctx context.Context) error {
 			if err := f.Decode(&cb); err != nil {
 				return err
 			}
-			next, err := checkChain([]byte(cb.Chain), l.Root, l.Identity, l.Key, time.Now())
+			next, err := checkChain([]byte(cb.Chain), l.Root, l.Identity, l.Key, l.now())
 			if err != nil {
 				l.Log.Error("a renewed certificate refused", "err", err)
 				continue
@@ -270,4 +269,11 @@ func (l *Link) session(ctx context.Context) error {
 			return fmt.Errorf("a %q frame from flotillad", f.Type)
 		}
 	}
+}
+
+func (l *Link) now() time.Time {
+	if l.Now != nil {
+		return l.Now()
+	}
+	return time.Now()
 }
