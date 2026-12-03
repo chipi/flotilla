@@ -89,6 +89,22 @@ On the machine, as the operator's user, in `FLOTILLA_REMOTE` (for example `~/flo
    on its line.
 8. **Up**, from the deploy checkout: `docker compose --env-file ~/flotilla-remote/.env -f
    deploy/remote/docker-compose.yml up -d` (a user unit can run it).
+9. **Follow flotillad** (user units, no root): the stack moves to flotillad's version by itself.
+   A link refused for its version writes flotillad's tag to
+   `state/<identity>/flotillad-version`; the path unit starts `follow.sh`, which checks out that
+   commit of `origin/main` in the deploy checkout, sets `FLOTILLA_TAG` in `.env` and restarts
+   `flotilla-remote.service` (a user unit that runs step 8's up). It follows only a tag of a
+   commit on `origin/main`, and tries one tag once in 10 minutes. It expects the deploy checkout
+   at `~/deploy/flotilla` and the stack in `~/flotilla-remote`:
+
+   ```bash
+   cp deploy/remote/flotilla-remote-follow.{path,service} ~/.config/systemd/user/
+   systemctl --user daemon-reload && systemctl --user enable --now flotilla-remote-follow.path
+   ```
+
+   A link older than this (before 2026-12-03) writes nothing: set `FLOTILLA_TAG` by hand once.
+   An overlay compose file from an installation's own repo is not moved; the installation keeps
+   it current.
 
 The tailnet must let this machine reach `flotilla-hosts:8487` (the tailnet's policy file).
 
@@ -101,9 +117,11 @@ The tailnet must let this machine reach `flotilla-hosts:8487` (the tailnet's pol
 
 ## Troubleshooting
 
-- **`remote worker refused: its version is not flotillad's`:** set `FLOTILLA_TAG`
-  to flotillad's. It logs at ERROR once per (worker version, flotillad version) pair, and once at
-  INFO when the worker is accepted again; the Hosts page shows the mismatch as long as it lasts.
+- **`remote worker refused: its version is not flotillad's`:** with step 9 the stack follows
+  within a minute (`journalctl --user -u flotilla-remote-follow` says what it did); otherwise set
+  `FLOTILLA_TAG` to flotillad's. It logs at ERROR once per (worker version, flotillad version)
+  pair, and once at INFO when the worker is accepted again; the Hosts page shows the mismatch as
+  long as it lasts.
   The control-plane host's `deploy.sh` waits up to a minute for the links to reconnect, then ends
   with a `WARN remote worker …` line for each one refused or not connected (the deploy still
   passes: the machines upgrade after it).

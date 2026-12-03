@@ -2,7 +2,7 @@
 
 **Status:** Accepted (operator, 2026-11-09), after its open questions were answered and an advisor
 review's changes applied the same day. *Amended 2026-12-02: the read class and `read_ceiling`
-(below).*
+(below). Amended 2026-12-03: the agent updates itself from signed releases (below).*
 **Date:** 2026-11-09 **Builds on:** [ADR-0005](ADR-0005-agent-pipeline.md) (writes run through an
 actuator, designed in its own ADR), [ADR-0002](ADR-0002-run-in-docker.md) (deploys over SSH).
 
@@ -386,6 +386,64 @@ as it does the case's own text.
 rate, for any case host it names, and the output of those reads. It gains no write, no read the
 host does not list, and no read on a host whose `read_ceiling` is `off`. A read's output could
 hold a secret, so a host lists no read of an environment or a config file.
+
+## Amendment (2026-12-03): the agent updates itself, with no root by hand
+
+§9 pushed every upgrade over SSH under the operator's sudo. On 2026-12-03 that put the operator's
+password in front of every release on two of three hosts, and the operator rejected it: installing
+software must not need root each time. §9 already named the way out, self-update with signed
+releases; this is it. §6 stands: the binary, the config, the sudoers file and the service stay
+root's, and the agent's user still cannot run anything of its choosing as root.
+
+**Signed releases.** An Ed25519 release key, made once and put straight into the repository's
+Actions secrets (`FLOTILLA_RELEASE_KEY`); it was never written to disk. Its public half is pinned
+in the agent (`internal/release.Key`). The flotillad image's CI build cross-builds the agent for
+Linux and macOS on amd64 and arm64 and signs a manifest for each: version, platform, the binary's
+sha256, and `built`, the time CI signed it, which orders releases. A commit cannot set it. A build
+without the secret (local, or the e2e's, which signs with a key of its own) carries none.
+
+**Delivery.** flotillad's welcome names its version. An agent at another version asks for its
+platform's build, and flotillad sends the manifest, the signature and the binary in chunks over
+the agent's connection. The agent checks the manifest before it takes the binary: the pinned key,
+the version it asked for, its own platform, and newer than itself. This is not the security
+boundary; it only means a build the updater would refuse is neither downloaded nor asked for twice.
+It stages the build in its own state directory and runs its one updater line:
+
+```text
+_flotilla ALL=(root) NOPASSWD: /usr/local/libexec/flotilla-host/flotilla-host update
+```
+
+`flotilla-host sudoers` always writes this line, beside the actions' lines, with exactly the
+argument `update`. No flag can follow it, so every path is the install's.
+
+**The updater** is the installed, root-owned binary, run as root. It reads the stage inside it
+only (`os.Root`), regular files only, with sizes capped, and never writes there. It verifies the
+manifest with its pinned key, and checks the sha256 of the copy it read, the platform and `built`
+newer than its own (no rollback, not even to an older signed build). It then installs that copy
+beside the binary and renames it into place, root's and 755. It writes the new build's sudoers
+lines, checked with `visudo -cf` first, and the old ones stay if they do not check. The agent then
+exits, and its service manager starts the new build (systemd `Restart=always`, launchd
+`KeepAlive`). The new build clears the stage.
+
+**Upgrading every host once.** Agents from before this cannot update themselves. One
+`install.sh upgrade` per host, run as before, installs a build that can, together with the
+updater line: `remote-install.sh upgrade` now writes the sudoers lines every time. After that,
+deploying flotillad is the only step: each agent follows the version it runs. Config changes (the
+allowlist) still go in by `install.sh upgrade --config`, under root, by design (§6): a host's
+allowlist is never widened from flotillad.
+
+**What it trusts.** Root on a host now follows the release key, which only CI holds, and every
+build of main is signed. A commit on main reaches a host's root only when flotillad runs it, so the
+operator's go for a deploy gates it as it gates flotillad itself. Two things widen it: a
+compromised flotillad could hand a host any signed build of main newer than the host's, and
+anyone with admin on the repository can reach the secret (§9 accepted that). A required reviewer
+on a GitHub environment for the signing job would close the first, at one click per release. It
+is not set up: the deploy go is the gate today.
+
+**Not covered.** Remote worker links run in containers and follow `FLOTILLA_TAG` in their
+machine's remote stack (deploy/remote/README.md), not this. A darwin build cross-compiled on Linux
+runs under launchd as root with Go's ad-hoc signature, which the macOS hosts already run today;
+the e2e proves the update on Linux only.
 
 ## References
 

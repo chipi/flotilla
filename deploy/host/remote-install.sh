@@ -223,7 +223,9 @@ upgrade)
   [ -s "$STAGE/flotilla-host" ] || die "$STAGE/flotilla-host is missing"
   echo "== upgrade on $(hostname) ($OS)"
   install -m 755 -o root "$STAGE/flotilla-host" "$BIN.new" && mv -f "$BIN.new" "$BIN"
-  [ -s "$STAGE/config.json" ] && install -m 644 -o root "$STAGE/config.json" "$ETC/config.json" && put_sudoers
+  if [ -s "$STAGE/config.json" ]; then install -m 644 -o root "$STAGE/config.json" "$ETC/config.json"; fi
+  # always: the new binary's lines, with the updater's (ADR-0006 §9), so the next upgrade needs no root
+  put_sudoers
   if [ "$SERVICE" = 1 ]; then service_up; fi
   echo "UPGRADE PASS"
   ;;

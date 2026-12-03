@@ -8,7 +8,9 @@
 #   deploy/host/install.sh remove  SSH_TARGET [--force]
 #
 # remove refuses an enrolled agent (its key would be gone, and only a new enrolment token brings it back):
-# revoke it first (`flotilla host revoke NAME`) and pass --force. For a new binary or config, use upgrade.
+# revoke it first (`flotilla host revoke NAME`) and pass --force. For a new config, use upgrade; a new binary comes by
+# itself (ADR-0006 §9 amendment, 2026-12-03): an agent fetches flotillad's signed build and its updater installs it, so
+# upgrade is needed for a binary only once, on an agent older than the self-update, or to roll back.
 # --ref: the commit or tag the binary is built from (in a temporary worktree, with the pinned golang
 # image on the dev Docker engine). --config: this host's allowlist (internal/hostcfg). --root: the root
 # CA's certificate. --token-file: the enrolment token (`flotilla host enrolment NAME`), mode 600; it

@@ -1,0 +1,9 @@
+# Starts flotilla-remote-follow.service when a link writes flotillad's version (follow.sh). A user unit: no root.
+[Unit]
+Description=flotilla's remote stack follows flotillad's version (RFC-0011)
+
+[Path]
+PathExistsGlob=%h/flotilla-remote/state/*/flotillad-version
+
+[Install]
+WantedBy=default.target

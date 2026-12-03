@@ -261,3 +261,13 @@ func TestLinkRenewalWhileConnected(t *testing.T) {
 	waitFor(t, "a renewal on the open connection", func() bool { b, _ := l.LoadChain(); return string(b) != string(old) })
 	waitFor(t, "the link back on its new certificate", r.Available)
 }
+
+// A link refused for its version hands flotillad's on, for its machine's remote stack to follow (deploy/remote/follow.sh).
+func TestALinkRefusedForItsVersionReportsFlotilladsVersion(t *testing.T) {
+	w := remoteWorld(t)
+	l := w.workerLink(t, "w-bugfix-worker-host", "bugfix", "v0", &fakeLocal{})
+	var got atomic.Value
+	l.OnVersionRefused = func(v string) { got.Store(v) }
+	runLink(t, l)
+	waitFor(t, "flotillad's version from the refusal", func() bool { v, _ := got.Load().(string); return v == "v1" })
+}

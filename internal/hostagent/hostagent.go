@@ -22,6 +22,7 @@ import (
 
 	"github.com/chipi/flotilla/internal/hostca"
 	"github.com/chipi/flotilla/internal/hostexec"
+	"github.com/chipi/flotilla/internal/hostupdate"
 	"github.com/chipi/flotilla/internal/hostwire"
 	"github.com/chipi/flotilla/internal/slackconn"
 )
@@ -81,7 +82,16 @@ type Agent struct {
 	// The Slack connector role (G9), on the host flotillad names its connector; nil: not this host.
 	Slack *slackconn.Connector
 	Now   func() time.Time
+	// The self-update (ADR-0006 §9): Stage takes flotillad's signed build when its welcome names another version, then
+	// Apply runs the updater (sudo flotilla-host update). After a build is installed the agent ends, and its service
+	// manager starts the new one. nil: no self-update.
+	Stage   *hostupdate.Stager
+	Apply   func(ctx context.Context) error
+	applied bool // the staged build was given to the updater once since the agent started
 }
+
+// ErrUpdated ends Run once the updater installed a new build: the service manager restarts the agent with it.
+var ErrUpdated = errors.New("updated: restarting with the new build")
 
 func (a *Agent) now() time.Time {
 	if a.Now != nil {
@@ -180,12 +190,18 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.Slack != nil {
 		go a.Slack.Run(ctx) // its own connection to Slack, whether flotillad is reachable or not
 	}
+	if a.Stage != nil {
+		a.Stage.Clean()
+	}
 	backoff := time.Second
 	for {
 		start := time.Now()
 		err := a.session(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, ErrUpdated) {
+			return err
 		}
 		if errors.Is(err, errRenewed) {
 			backoff = time.Second
@@ -258,10 +274,27 @@ func (a *Agent) session(ctx context.Context) error {
 		return refusal(f)
 	}
 	nc.SetReadDeadline(time.Time{})
-	a.Log.Info("connected to flotillad", "addr", a.Addr, "certificate_until", chain[0].NotAfter)
+	var wb hostwire.WelcomeBody
+	f.DecodeLenient(&wb)
+	a.Log.Info("connected to flotillad", "addr", a.Addr, "certificate_until", chain[0].NotAfter, "flotillad", wb.Version)
 	ren := &renewal{notAfter: chain[0].NotAfter, key: a.Key, name: a.Host}
 	if err := ren.due(s, a.now()); err != nil {
 		return err
+	}
+	if a.Stage != nil && a.Apply != nil && !a.applied && a.Stage.Pending(wb.Version) {
+		a.applied = true
+		if err := a.Apply(ctx); err != nil {
+			a.Log.Error("the updater did not install the staged build", "version", wb.Version, "err", err)
+		} else {
+			a.Log.Info("the staged build installed; restarting with it", "version", wb.Version)
+			return ErrUpdated
+		}
+	} else if a.Stage != nil && a.Apply != nil && a.Stage.Ask(wb.Version) {
+		a.Log.Info("asking flotillad for its build", "version", wb.Version)
+		a.Stage.Want(wb.Version)
+		if err := s.write(hostwire.UpdateRequest, hostwire.UpdateRequestBody{Version: wb.Version, OS: a.Stage.OS, Arch: a.Stage.Arch}); err != nil {
+			return err
+		}
 	}
 	beats := make(chan error, 1)
 	var logs <-chan hostwire.LogBody
@@ -371,6 +404,29 @@ func (a *Agent) session(ctx context.Context) error {
 					}
 				}()
 			}
+		case hostwire.Update:
+			var ub hostwire.UpdateBody
+			if err := f.Decode(&ub); err != nil {
+				return err
+			}
+			if a.Stage == nil || a.Apply == nil {
+				continue
+			}
+			done, err := a.Stage.Chunk(ub)
+			if err != nil {
+				a.Log.Warn("flotillad's build not taken", "err", err)
+				continue
+			}
+			if !done {
+				continue
+			}
+			// the session's reader waits for the updater: a few seconds, and nothing else arrives that cannot wait
+			if err := a.Apply(ctx); err != nil {
+				a.Log.Error("the updater did not install flotillad's build", "err", err)
+				continue
+			}
+			a.Log.Info("flotillad's build installed; restarting with it")
+			return ErrUpdated
 		case hostwire.Refusal:
 			return refusal(f)
 		default:

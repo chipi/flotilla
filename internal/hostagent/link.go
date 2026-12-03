@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"regexp"
 	"sync"
 	"time"
 
@@ -47,6 +48,9 @@ type Link struct {
 	Heartbeat  time.Duration
 	Log        *slog.Logger
 	Now        func() time.Time
+	// OnVersionRefused, when set, gets flotillad's version from a refusal for this link's: the machine's remote stack follows it
+	// (deploy/remote/follow.sh), so a flotillad deploy needs no step on the machine.
+	OnVersionRefused func(flotillad string)
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
@@ -164,7 +168,11 @@ func (l *Link) session(ctx context.Context) error {
 		return err
 	}
 	if f.Type != hostwire.Welcome {
-		return refusal(f)
+		err := refusal(f)
+		if m := versionRefusedRe.FindStringSubmatch(err.Error()); m != nil && l.OnVersionRefused != nil {
+			l.OnVersionRefused(m[1])
+		}
+		return err
 	}
 	nc.SetReadDeadline(time.Time{})
 	l.Log.Info("linked to flotillad", "addr", l.Addr, "worker", l.Worker, "certificate_until", chain[0].NotAfter)
@@ -277,3 +285,6 @@ func (l *Link) now() time.Time {
 	}
 	return time.Now()
 }
+
+// versionRefusedRe is flotillad's refusal of a link at another version (internal/hostlink handleWorker).
+var versionRefusedRe = regexp.MustCompile(`refused: version \S+, flotillad runs (\S+)$`)

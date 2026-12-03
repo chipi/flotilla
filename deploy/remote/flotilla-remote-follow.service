@@ -1,0 +1,6 @@
+[Unit]
+Description=flotilla's remote stack follows flotillad's version (RFC-0011)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash %h/deploy/flotilla/deploy/remote/follow.sh

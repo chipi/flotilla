@@ -184,3 +184,6 @@ with a new token), so that it enrols with a new key.
 - **Upgrade flotillad before the agents.** A flotillad refuses a frame type it does not know and
   closes the connection. An agent from 2026-11-15 on sends its own log lines (`log` frames), so it
   cannot stay connected to an older flotillad.
+  An agent with the self-update (ADR-0006 §9 amendment, 2026-12-03) then takes flotillad's
+  signed build by itself; `install.sh upgrade` is for a config, or for a binary only once on an
+  older agent.

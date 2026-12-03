@@ -76,7 +76,14 @@ own proxy (`egress-shadow`), so its requests are in a log apart from the live pr
   CI releases before the second host), creates the dedicated user, writes the service unit (systemd
   or launchd) and the host's allowlist, generates the sudoers file (checked with `visudo -c`), and
   enrols the agent with a one-time token.
-- **Upgrades are pushed:** `deploy/host/install.sh upgrade`, one host at a time. `flotilla host
+- **Upgrades follow flotillad** (ADR-0006, amended 2026-12-03): an agent at another version than
+  flotillad's fetches flotillad's build for its platform over its connection, signed in CI with the
+  release key, and installs it through its one updater sudoers line (`flotilla-host update`, which
+  checks the signature, the platform and that the build is newer); it then restarts. Deploying
+  flotillad is the only step, with no root by hand. `install.sh upgrade` is for a config change,
+  and once for each agent from before this. A machine's remote workers follow too: a link
+  refused for its version writes flotillad's tag, and the machine's `follow.sh` (user units, no
+  root) checks out that commit and restarts the stack (`deploy/remote/README.md`). `flotilla host
   list` shows each agent's version, last contact, clock offset, certificate expiry and allowlist
   hash. `flotilla host revoke` cuts an agent off in flotillad alone; `install.sh remove --force` also
   uninstalls (without `--force`, remove refuses an enrolled agent: use `upgrade` for a new binary
@@ -130,7 +137,8 @@ execution key with a two-key window, the intermediate CA, the root, a host's cer
   (`deploy/server/deploy_fleets.sh <commit>`, see Fleet packs below). A changed config file
   recreates the service that reads it (a config hash in the service's environment).
 - **Rollback:** the previous tag (`deploy.sh --rollback`); the previous fleets
-  (`deploy_fleets.sh --rollback`); for a host agent, `install.sh upgrade` to the previous release.
+  (`deploy_fleets.sh --rollback`). A host agent does not follow flotillad back: the updater installs
+  only a newer signed build, so roll a bad agent forward with a revert commit, or `install.sh upgrade`.
 - **Observability:** every deploy writes a deploy event, so deploy checks and alert stand-downs see
   it.
 - **State:** the database lives on a volume and survives restarts. Schema steps run at start-up in

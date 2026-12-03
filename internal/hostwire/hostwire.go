@@ -22,13 +22,14 @@ const MaxFrame = 16 << 20
 // Frame types.
 const (
 	// agent -> flotillad
-	Enrol     = "enrol"     // {token, host, csr}: on a connection without a client certificate, the only frame
-	Hello     = "hello"     // {version, clock, chain_head}: first on an authenticated connection
-	Heartbeat = "heartbeat" // {clock, chain_head}
-	Result    = "result"    // hostexec.Result
-	Renew     = "renew"     // {csr}: a request for the agent's next certificate
-	Log       = "log"       // {at, level, msg, attrs}: one of the agent's own log lines (flotillad logs it)
-	Approval  = "approval"  // {nonce, team, user, action}: a person's answer in Slack, relayed by the connector
+	Enrol         = "enrol"          // {token, host, csr}: on a connection without a client certificate, the only frame
+	Hello         = "hello"          // {version, clock, chain_head}: first on an authenticated connection
+	Heartbeat     = "heartbeat"      // {clock, chain_head}
+	Result        = "result"         // hostexec.Result
+	Renew         = "renew"          // {csr}: a request for the agent's next certificate
+	Log           = "log"            // {at, level, msg, attrs}: one of the agent's own log lines (flotillad logs it)
+	Approval      = "approval"       // {nonce, team, user, action}: a person's answer in Slack, relayed by the connector
+	UpdateRequest = "update_request" // {version, os, arch}: the agent asks for flotillad's signed build of itself (ADR-0006 §9), after a welcome naming another version
 	// a remote worker's link (RFC-0011) -> flotillad
 	WorkerHello = "worker_hello" // {version, worker}: first on a worker identity's connection
 	RunResult   = "run_result"   // {run_id, result | error}: a run's result, on any connection of its worker
@@ -40,6 +41,7 @@ const (
 	Refusal  = "refusal"  // {detail}: and the connection closes
 	Notify   = "notify"   // {nonce, case, ...}: a plan or a notice waiting for a person, for the connector to post
 	Answered = "answered" // {nonce, ok, text}: what became of a relayed approval
+	Update   = "update"   // {manifest, sig, size, offset, data} | {error}: the signed build, in chunks; the last ends at size
 	// flotillad -> a remote worker's link (RFC-0011)
 	Run    = "run"    // {run_id, request}: the worker's run request, as its HTTP API takes it
 	Cancel = "cancel" // {run_id, stop}: the run's time is up (the link ends its local request), or with stop an operator's cancel (the worker stops the run)
@@ -225,6 +227,29 @@ type HeartbeatBody struct {
 
 type WelcomeBody struct {
 	Clock time.Time `json:"clock"`
+	// Version is flotillad's, for an agent that updates itself (ADR-0006 §9): an added field, which an agent never decodes before it.
+	Version string `json:"version,omitempty"`
+}
+
+// UpdateRequestBody asks for flotillad's signed build of the agent for the agent's platform.
+type UpdateRequestBody struct {
+	Version string `json:"version"` // the one flotillad's welcome named
+	OS      string `json:"os"`
+	Arch    string `json:"arch"`
+}
+
+// UpdateChunk bounds an update frame's data: a frame is JSON, so the data travels as base64, well under MaxFrame.
+const UpdateChunk = 4 << 20
+
+// UpdateBody is one chunk of the signed build (internal/release): the manifest and its signature with each, the data at
+// offset, the whole binary's size; or why flotillad has none. Nothing in it is trusted before the host's updater verifies it.
+type UpdateBody struct {
+	Manifest []byte `json:"manifest,omitempty"`
+	Sig      []byte `json:"sig,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+	Offset   int64  `json:"offset,omitempty"`
+	Data     []byte `json:"data,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 type RenewBody struct {

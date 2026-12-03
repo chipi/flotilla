@@ -3,7 +3,8 @@
 //
 //	flotilla-host enrol   [flags] < token   once, at install: makes the key here, gets the certificate
 //	flotilla-host run     [flags]           the service
-//	flotilla-host sudoers -config FILE       the sudoers lines for this host's privileged actions
+//	flotilla-host sudoers -config FILE       the sudoers lines for this host's privileged actions, and the updater's
+//	flotilla-host update                     as root, by the agent's sudoers line: installs the staged signed build (ADR-0006 §9)
 //	flotilla-host link    [flags]           a remote worker's link (RFC-0011): -identity, -worker,
 //	                                        -worker-url, -worker-token-file; enrol with -identity first
 //
@@ -24,9 +25,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -36,19 +40,34 @@ import (
 	"github.com/chipi/flotilla/internal/hostca"
 	"github.com/chipi/flotilla/internal/hostcfg"
 	"github.com/chipi/flotilla/internal/hostexec"
+	"github.com/chipi/flotilla/internal/hostupdate"
 	"github.com/chipi/flotilla/internal/hostwire"
+	"github.com/chipi/flotilla/internal/release"
 	"github.com/chipi/flotilla/internal/slackconn"
 	"github.com/chipi/flotilla/internal/worker"
 )
 
-// set at build time: -ldflags "-X main.version=sha-<7>"
+// set at build time: -ldflags "-X main.version=sha-<7> -X main.built=<unix seconds, CI's signing time>"; releaseKey
+// only by the e2e's build, which signs with its own key (a test pins the image's to release.Key)
 var version = "dev"
+
+var (
+	built      = "0"
+	releaseKey = release.Key
+)
+
+// BinPath is where the install puts the binary (deploy/host/remote-install.sh): the updater replaces it.
+const BinPath = "/usr/local/libexec/flotilla-host/flotilla-host"
+
+// followFile, in a link's state, holds flotillad's version after a refusal for the link's (deploy/remote/follow.sh reads it).
+const followFile = "flotillad-version"
 
 type opts struct {
 	config, state, audit, addr, serverName, root string
 	heartbeat                                    time.Duration
 	// a remote worker's link (RFC-0011)
 	identity, worker, workerURL, workerToken string
+	bin                                      string
 }
 
 func main() {
@@ -70,6 +89,7 @@ func main() {
 	fs.StringVar(&o.worker, "worker", "", "the worker the link serves, as flotillad.yaml names it")
 	fs.StringVar(&o.workerURL, "worker-url", "", "the worker's own API beside the link, http://...:8081")
 	fs.StringVar(&o.workerToken, "worker-token-file", "", "the worker's token file")
+	fs.StringVar(&o.bin, "bin", BinPath, "the installed binary (sudoers, update)")
 	fs.Parse(os.Args[2:])
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil)).With("service", "flotilla-host", "version", version)
 	var err error
@@ -83,11 +103,15 @@ func main() {
 	case "sudoers":
 		var cfg *hostcfg.Config
 		if cfg, err = hostcfg.LoadWith(o.config, o.agentPaths()); err == nil {
-			var s string
+			var s, u string
 			if s, err = cfg.Sudoers(); err == nil {
-				fmt.Print(s)
+				if u, err = cfg.UpdaterSudoers(o.bin); err == nil {
+					fmt.Print(s + u)
+				}
 			}
 		}
+	case "update":
+		err = update(o)
 	default:
 		err = fmt.Errorf("unknown command %q", cmd)
 	}
@@ -209,11 +233,26 @@ func link(o opts, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	followed := ""
 	l := &hostagent.Link{Addr: o.addr, ServerName: o.serverName, Root: root, Identity: o.identity, Worker: o.worker,
 		Version: version, Key: key, Heartbeat: o.heartbeat, Log: log.With("role", "worker link", "worker", o.worker),
 		LoadChain: func() ([]byte, error) { return os.ReadFile(chainPath(o.state)) },
 		SaveChain: func(b []byte) error { return saveChain(o.state, b) },
-		Local:     worker.New(o.workerURL, tok)}
+		Local:     worker.New(o.workerURL, tok),
+		// flotillad's version, for the machine's remote stack to follow (deploy/remote/follow.sh): written whole, by
+		// rename, once per version a process is refused for, so a link that keeps retrying does not keep triggering it
+		OnVersionRefused: func(v string) {
+			if v == followed {
+				return
+			}
+			followed = v
+			tmp := filepath.Join(o.state, followFile+".new")
+			if err := os.WriteFile(tmp, []byte(v+"\n"), 0o600); err != nil || os.Rename(tmp, filepath.Join(o.state, followFile)) != nil {
+				log.Warn("flotillad's version not written for the stack to follow", "version", v)
+				return
+			}
+			log.Info("flotillad's version written for the stack to follow", "version", v)
+		}}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	log.Info("worker link starting", "identity", o.identity, "worker", o.worker, "addr", o.addr)
@@ -275,7 +314,8 @@ func run(o opts, log *slog.Logger) error {
 	a := &hostagent.Agent{Addr: o.addr, ServerName: o.serverName, Root: root, Host: cfg.Host, Version: version, Key: key,
 		LoadChain: func() ([]byte, error) { return os.ReadFile(chainPath(o.state)) },
 		SaveChain: func(b []byte) error { return saveChain(o.state, b) },
-		Exec:      x, Heartbeat: o.heartbeat, Log: log, Forward: fw, Ceiling: cfg.Ceiling, Allowlist: allowlist(cfg), ReadCeiling: cfg.ReadCeiling}
+		Exec:      x, Heartbeat: o.heartbeat, Log: log, Forward: fw, Ceiling: cfg.Ceiling, Allowlist: allowlist(cfg), ReadCeiling: cfg.ReadCeiling,
+		Stage: stager(o), Apply: applyUpdate(o)}
 	if sc := cfg.Slack; sc != nil {
 		bot, err := readToken(sc.BotTokenFile, "xoxb-")
 		if err != nil {
@@ -290,7 +330,13 @@ func run(o opts, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	log.Info("flotilla-host starting", "host", cfg.Host, "addr", o.addr, "ceiling", cfg.Ceiling, "read_ceiling", cfg.ReadCeiling, "actions", len(cfg.Actions))
-	if err := a.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+	err = a.Run(ctx)
+	if errors.Is(err, hostagent.ErrUpdated) {
+		// the service manager starts the new build (systemd Restart=always, launchd KeepAlive)
+		log.Info("flotilla-host stopped for its update")
+		return nil
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
 	log.Info("flotilla-host stopped")
@@ -330,4 +376,80 @@ func readToken(path, prefix string) (string, error) {
 		return "", fmt.Errorf("token: %s does not hold one %s… token", path, prefix)
 	}
 	return tok, nil
+}
+
+func builtAt() int64 {
+	n, _ := strconv.ParseInt(built, 10, 64)
+	return n
+}
+
+// stager is the agent's side of the self-update; nil when this build pins no key it can read.
+func stager(o opts) *hostupdate.Stager {
+	k, err := release.ParseKey(releaseKey)
+	if err != nil {
+		return nil
+	}
+	return &hostupdate.Stager{State: o.state, Key: k, Version: version, Built: builtAt(), OS: runtime.GOOS, Arch: runtime.GOARCH}
+}
+
+// applyUpdate runs the updater as root through the agent's one sudoers line for it: exactly `BIN update`, no flags.
+func applyUpdate(o opts) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, hostcfg.Sudo, "-n", o.bin, "update").CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+}
+
+// update is the root side: it installs the staged build when the pinned release key signed it, then writes the sudoers
+// lines the new build generates (checked with visudo first; the old ones stay when they do not check). It takes no flags
+// under sudo, so every path is the install's.
+func update(o opts) error {
+	if os.Geteuid() != 0 {
+		return errors.New("update runs as root, through the agent's sudoers line")
+	}
+	k, err := release.ParseKey(releaseKey)
+	if err != nil {
+		return fmt.Errorf("the pinned release key: %w", err)
+	}
+	u := &hostupdate.Updater{State: o.state, Bin: o.bin, Key: k, Built: builtAt(), OS: runtime.GOOS, Arch: runtime.GOARCH}
+	v, err := u.Apply()
+	if errors.Is(err, hostupdate.ErrNothing) {
+		fmt.Println("nothing staged")
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("the staged build refused: %w", err)
+	}
+	fmt.Printf("installed %s\n", v)
+	if err := putSudoers(o); err != nil {
+		return fmt.Errorf("installed %s, but its sudoers lines did not go in (the old ones stay): %w", v, err)
+	}
+	return nil
+}
+
+const sudoersFile = "/etc/sudoers.d/flotilla-host"
+
+func putSudoers(o opts) error {
+	lines, err := exec.Command(o.bin, "sudoers", "-config", o.config, "-bin", o.bin).Output()
+	if err != nil {
+		return fmt.Errorf("the new build's sudoers: %w", err)
+	}
+	// a name with a dot: sudo's includedir skips it until it is renamed into place
+	tmp := sudoersFile + ".new"
+	if err := os.WriteFile(tmp, lines, 0o440); err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	if out, err := exec.Command("/usr/sbin/visudo", "-cf", tmp).CombinedOutput(); err != nil {
+		return fmt.Errorf("visudo refused them: %s", strings.TrimSpace(string(out)))
+	}
+	if err := os.Chmod(tmp, 0o440); err != nil {
+		return err
+	}
+	return os.Rename(tmp, sudoersFile)
 }

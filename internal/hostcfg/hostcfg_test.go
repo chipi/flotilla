@@ -168,3 +168,20 @@ func TestCeilingShadowIsTheOldNameOfRecord(t *testing.T) {
 		}
 	}
 }
+
+func TestTheUpdaterLineAllowsOnlyUpdateOnTheInstalledBinary(t *testing.T) {
+	c := load(t)
+	s, err := c.UpdaterSudoers("/usr/local/libexec/flotilla-host/flotilla-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := c.User + " ALL=(root) NOPASSWD: /usr/local/libexec/flotilla-host/flotilla-host update  # the self-update\n"
+	if s != want {
+		t.Errorf("got %q, want %q", s, want)
+	}
+	for _, bad := range []string{"flotilla-host", "/opt/x y", "/opt/*", "/opt/a,b", ""} {
+		if _, err := c.UpdaterSudoers(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

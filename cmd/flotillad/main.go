@@ -257,6 +257,9 @@ var defaultRegistry = []string{"/opt/flotilla/host/registry.json"}
 // defaultBlocks is the block library flotillad's image carries for its own tag.
 const defaultBlocks = "/opt/flotilla/blocks"
 
+// hostReleases is where the image carries the signed host agent builds (deploy/docker/flotillad.Dockerfile).
+const hostReleases = "/opt/flotilla/host-releases"
+
 // flowLines is the flows' gate (RFC-0016): every fleet with a flows folder is expanded and its wiring checked against the
 // pinned blocks and the registry, and its committed routine folders must equal the expansion. It runs at -check and at a start.
 func flowLines(cfg *Config, reg *registry.Registry) ([]string, error) {
@@ -827,6 +830,11 @@ func main() {
 		link.Auth, link.Log, link.TLS, link.Heartbeat = apiSrv, log, &tls.Config{GetCertificate: sc.get}, cfg.Hosts.Heartbeat
 		link.OnContact, link.Workers, link.Version = recordContact(st, log), remotes, version
 		link.RequireRunToken = cfg.RunTokens == RunTokensRequired
+		// the signed host agent builds the image carries (ADR-0006 §9); none in a build without the release key
+		if sigs, _ := filepath.Glob(filepath.Join(hostReleases, "*.sig")); len(sigs) > 0 {
+			link.Releases = hostReleases
+		}
+		log.Info("host agent releases", "dir", hostReleases, "signed", link.Releases != "")
 		for id, name := range remotes {
 			log.Info("remote worker expected", "worker", name, "identity", id)
 		}

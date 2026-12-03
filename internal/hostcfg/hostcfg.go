@@ -632,3 +632,15 @@ func contains(xs []string, x string) bool {
 	}
 	return false
 }
+
+var binPathRe = regexp.MustCompile(`^/[A-Za-z0-9/_.-]+$`)
+
+// UpdaterSudoers is the line every host's sudoers carries beside its actions' (ADR-0006 §9, amended 2026-12-03): the
+// agent's user may run the installed binary's updater as root, with exactly that one argument. The updater installs only
+// a build the release key signed, so the line gives the agent no command of its choosing.
+func (c *Config) UpdaterSudoers(bin string) (string, error) {
+	if !binPathRe.MatchString(bin) {
+		return "", fmt.Errorf("the agent's binary %q is not an absolute path sudoers can hold", bin)
+	}
+	return fmt.Sprintf("%s ALL=(root) NOPASSWD: %s update  # the self-update\n", c.User, bin), nil
+}

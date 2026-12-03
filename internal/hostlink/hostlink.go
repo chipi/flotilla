@@ -77,6 +77,8 @@ type Server struct {
 	// RequireRunToken refuses a remote worker whose hello does not list the run_token capability (run_tokens: required): an agent that cannot carry a
 	// run's token would run its routines with the worker's, which flotillad no longer accepts. Fail closed, with the way out in the message.
 	RequireRunToken bool
+	// Releases is the directory of signed agent builds (ReleaseFiles) an agent may ask for; "" when this flotillad carries none.
+	Releases string
 
 	mu     sync.Mutex
 	conns  map[string]*conn
@@ -197,7 +199,7 @@ func (s *Server) handle(tc *tls.Conn) {
 		return
 	}
 	c := &conn{host: host, tc: tc, pending: map[string]chan hostexec.Result{}, closed: make(chan struct{}), caps: hello.Caps}
-	if err := c.write(hostwire.Welcome, hostwire.WelcomeBody{Clock: s.now().UTC()}); err != nil {
+	if err := c.write(hostwire.Welcome, hostwire.WelcomeBody{Clock: s.now().UTC(), Version: s.Version}); err != nil {
 		return
 	}
 	at := s.now()
@@ -281,6 +283,13 @@ func (s *Server) handle(tc *tls.Conn) {
 				return
 			}
 			s.hostLog(ctx, host, &logBudget, lb)
+		case hostwire.UpdateRequest:
+			var ub hostwire.UpdateRequestBody
+			if err := f.Decode(&ub); err != nil {
+				refuse(tc, err.Error())
+				return
+			}
+			go s.sendUpdate(c, ub)
 		case hostwire.Renew:
 			var rb hostwire.RenewBody
 			if err := f.Decode(&rb); err != nil {

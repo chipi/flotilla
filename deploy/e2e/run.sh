@@ -140,12 +140,19 @@ case ",${E2E_MUTANT:-}," in *,station-live-key,*|*,station-span-mark,*|*,require
     cmp -s "$ROOT/cmd/flotillad/main.go" "$BUILD_CTX/cmd/flotillad/main.go" && { echo "MUTANT caps-skip did not change main.go"; exit 1; }
   fi ;;
 esac
+# the e2e's own release key (ADR-0006 §9): flotillad's image signs its host agent build with it, as CI does with the real one, and
+# the stand-in host's older agent pins its public half; neither is the real key
+mkdir -p "$WORK" && (umask 077 && openssl genpkey -algorithm ed25519 -out "$WORK/release.key") \
+  && E2E_RELEASE_PUB="$(openssl pkey -in "$WORK/release.key" -pubout | sed '1d;$d' | tr -d '\n')" && [ -n "$E2E_RELEASE_PUB" ] \
+  || { echo "BUILD FAIL the e2e release key"; exit 1; }
+E2E_ARCH="$($D version -f '{{.Server.Arch}}')"
 for i in flotillad worker-triage worker-ops worker-bugfix smokescreen; do
-  $D build -q -f "$BUILD_CTX/deploy/docker/$i.Dockerfile" --build-arg VERSION=$TAG -t local/flotilla-$i:$TAG "$BUILD_CTX" >/dev/null \
+  sign=(); [ "$i" != flotillad ] || sign=(--secret id=release_key,src="$WORK/release.key" --build-arg BUILT=2 --build-arg PLATFORMS="linux/$E2E_ARCH")
+  $D build -q -f "$BUILD_CTX/deploy/docker/$i.Dockerfile" --build-arg VERSION=$TAG "${sign[@]}" -t local/flotilla-$i:$TAG "$BUILD_CTX" >/dev/null \
     || { echo "BUILD FAIL $i"; exit 1; }
 done
 HOST_AGENT_IMAGE=local/flotilla-e2e-host-agent:$TAG
-$D build -q -f "$ROOT/deploy/e2e/host-agent.Dockerfile" --build-arg VERSION=$TAG -t "$HOST_AGENT_IMAGE" "$ROOT" >/dev/null \
+$D build -q -f "$ROOT/deploy/e2e/host-agent.Dockerfile" --build-arg VERSION=$TAG --build-arg RELEASE_KEY="$E2E_RELEASE_PUB" -t "$HOST_AGENT_IMAGE" "$ROOT" >/dev/null \
   || { echo "BUILD FAIL e2e-host-agent"; exit 1; }
 if [ "${DEMO:-}" != 1 ] && want remote; then
   OLD_SRC="$WORK/old-agent-src"; mkdir -p "$OLD_SRC"
@@ -1505,14 +1512,16 @@ hx flotilla-e2e-host sh -c 'mkdir -m 700 /stage && cp /stage-src/* /stage/ && cp
   && cp "$ROOT/deploy/host/remote-install.sh" "$WORK/host-remote-install.sh" && $D cp "$WORK/host-remote-install.sh" flotilla-e2e-host:/stage/remote-install.sh >/dev/null \
   && printf '%s\n' "$HT" | hx -i flotilla-e2e-host sh -c 'umask 077 && cat > /stage/token' || bad "staging"
 OUT="$(hx flotilla-e2e-host bash /stage/remote-install.sh /stage install --no-service 2>&1)"; echo "$OUT"
-echo "$OUT" | grep >/dev/null "^INSTALL PASS" && echo "$OUT" | grep >/dev/null "sudoers: 1 line(s) in /etc/sudoers.d/flotilla-host, checked with visudo" \
+echo "$OUT" | grep >/dev/null "^INSTALL PASS" && echo "$OUT" | grep >/dev/null "sudoers: 2 line(s) in /etc/sudoers.d/flotilla-host, checked with visudo" \
   && ok "remote-install.sh: user, files, sudoers (checked with visudo), enrolled" || bad "install: $OUT"
 hx flotilla-e2e-host test ! -e /stage/token && ok "the token is gone from the staging folder" || bad "the token was left on the host"
 M="$(hx flotilla-e2e-host sh -c 'stat -c "%n %a %U" /usr/local/libexec/flotilla-host/flotilla-host /etc/flotilla-host/config.json /etc/flotilla-host/root.crt /var/db/flotilla-host /var/db/flotilla-host/key.pem /var/log/flotilla-host /var/log/flotilla-host/audit.jsonl /etc/sudoers.d/flotilla-host' 2>&1 | tr '\n' ';')"
 [ "$M" = "/usr/local/libexec/flotilla-host/flotilla-host 755 root;/etc/flotilla-host/config.json 644 root;/etc/flotilla-host/root.crt 644 root;/var/db/flotilla-host 700 _flotilla;/var/db/flotilla-host/key.pem 600 _flotilla;/var/log/flotilla-host 755 root;/var/log/flotilla-host/audit.jsonl 600 _flotilla;/etc/sudoers.d/flotilla-host 440 root;" ] \
   && ok "owners and modes: binary and config root's, state and key the agent's (700/600), audit log the agent's in a root-owned directory, sudoers 440" || bad "owners and modes: $M"
 S="$(hx flotilla-e2e-host grep -v '^#' /etc/sudoers.d/flotilla-host 2>&1)"   # the rules, below the generated header
-[ "$S" = '_flotilla ALL=(root) NOPASSWD: /bin/true ""  # host.true_root' ] && ok "the sudoers line: exactly the privileged action, no arguments allowed ($S)" || bad "sudoers: $S"
+[ "$S" = '_flotilla ALL=(root) NOPASSWD: /bin/true ""  # host.true_root
+_flotilla ALL=(root) NOPASSWD: /usr/local/libexec/flotilla-host/flotilla-host update  # the self-update' ] \
+  && ok "the sudoers lines: exactly the privileged action with no arguments, and the updater with exactly 'update' ($S)" || bad "sudoers: $S"
 hx flotilla-e2e-host sh -c 'lsattr /var/log/flotilla-host/audit.jsonl' 2>&1 | grep >/dev/null '^-*a' \
   && hx flotilla-e2e-host sudo -u _flotilla sh -c 'echo x >> /var/log/flotilla-host/audit.jsonl' 2>/dev/null \
   && ! hx flotilla-e2e-host sudo -u _flotilla sh -c ': > /var/log/flotilla-host/audit.jsonl' 2>/dev/null \
@@ -1699,6 +1708,34 @@ for i in $(seq 1 30); do cli health >/dev/null 2>&1 && break; sleep 2; done
 for i in $(seq 1 30); do [ "$(hostlog | grep -c '"msg":"connected to flotillad"')" -ge 2 ] && break; sleep 1; done
 [ "$(hostlog | grep -c '"msg":"connected to flotillad"')" -ge 2 ] && hostlog | grep >/dev/null '"msg":"connection to flotillad lost"' \
   && ok "after a flotillad restart the agent lost the connection and reconnected by itself" || bad "reconnect: $(hostlog | tail -4)"
+# ADR-0006 §9 (amended 2026-12-03), the self-update: an older agent (another version, the e2e's release key pinned) goes in by upgrade,
+# which writes the updater's sudoers line. flotillad's welcome names its version; the agent fetches flotillad's signed build, runs
+# `sudo flotilla-host update`, and ends; its service manager (a loop here: the container has none) starts the new build. No root by hand.
+hx flotilla-e2e-host sh -c 'pkill -u _flotilla flotilla-host; cp /opt/flotilla-host-old /stage/flotilla-host; true'
+OUT="$(hx flotilla-e2e-host bash /stage/remote-install.sh /stage upgrade --no-service 2>&1)"
+echo "$OUT" | grep >/dev/null "^UPGRADE PASS" && echo "$OUT" | grep >/dev/null "sudoers: 2 line(s) in /etc/sudoers.d/flotilla-host, checked with visudo" \
+  && ok "upgrade to an older agent, and the sudoers lines again with the updater's" || bad "upgrade: $OUT"
+hx -d flotilla-e2e-host sh -c 'echo $$ > /run/flotilla-host-loop.pid; while :; do sudo -u _flotilla /usr/local/libexec/flotilla-host/flotilla-host run -config /etc/flotilla-host/config.json -state /var/db/flotilla-host -audit /var/log/flotilla-host/audit.jsonl -root /etc/flotilla-host/root.crt -addr flotillad:8487 -server-name flotillad -heartbeat 2s 2>>/var/log/flotilla-host/agent.log; sleep 1; done'
+seen flotillad '"msg":"host update sent".*"host":"e2e-host".*"version":"'"$TAG"'"' && hseen '"msg":"flotilla-host stopped for its update"' \
+  && ok "the older agent (e2e-old) asked flotillad ($TAG) for its build, got it, and the updater installed it" \
+  || bad "self-update: flotillad: $($D logs flotillad 2>&1 | grep '"host update' | tail -2) host: $(hostlog | tail -4)"
+for _ in $(seq 1 30); do cli host list 2>&1 | grep >/dev/null "^e2e-host  *yes  *$TAG " && break; sleep 1; done
+cli host list 2>&1 | grep >/dev/null "^e2e-host  *yes  *$TAG " && ok "the new build connected at flotillad's version ($TAG)" || bad "after the update: $(cli host list 2>&1) $(hostlog | tail -3)"
+$D cp flotillad:/opt/flotilla/host-releases/flotilla-host-linux-$E2E_ARCH "$WORK/release.bin" >/dev/null 2>&1
+$D cp flotilla-e2e-host:/usr/local/libexec/flotilla-host/flotilla-host "$WORK/installed.bin" >/dev/null 2>&1
+cmp -s "$WORK/release.bin" "$WORK/installed.bin" && [ "$(hx flotilla-e2e-host stat -c '%a %U' /usr/local/libexec/flotilla-host/flotilla-host)" = "755 root" ] \
+  && hx flotilla-e2e-host test ! -e /var/db/flotilla-host/update/ready \
+  && ok "the installed binary is flotillad's signed build byte for byte, root's and 755; the new build cleared its stage" \
+  || bad "installed: $(ls -l "$WORK/release.bin" "$WORK/installed.bin" 2>&1) $(hx flotilla-e2e-host ls -l /var/db/flotilla-host/update 2>&1)"
+# the build CI ships pins the committed release key, not the e2e's: the same signed build staged again is refused by it
+hx flotilla-e2e-host sh -c 'mkdir -p /tmp/rel' && $D cp "$WORK/release.bin" flotilla-e2e-host:/tmp/rel/flotilla-host >/dev/null \
+  && $D cp flotillad:/opt/flotilla/host-releases/flotilla-host-linux-$E2E_ARCH.manifest "$WORK/release.manifest" >/dev/null \
+  && $D cp flotillad:/opt/flotilla/host-releases/flotilla-host-linux-$E2E_ARCH.sig "$WORK/release.sig" >/dev/null \
+  && $D cp "$WORK/release.manifest" flotilla-e2e-host:/tmp/rel/flotilla-host.manifest >/dev/null && $D cp "$WORK/release.sig" flotilla-e2e-host:/tmp/rel/flotilla-host.sig >/dev/null
+OUT="$(hx flotilla-e2e-host sh -c 'chmod -R a+rX /tmp/rel && sudo -u _flotilla sh -c "mkdir -p /var/db/flotilla-host/update && cp /tmp/rel/* /var/db/flotilla-host/update/ && echo '"$TAG"' > /var/db/flotilla-host/update/ready && sudo -n /usr/local/libexec/flotilla-host/flotilla-host update"' 2>&1)" && rc=0 || rc=$?
+[ "$rc" != 0 ] && echo "$OUT" | grep >/dev/null "does not verify with the release key" && cmp -s "$WORK/release.bin" <($D exec flotilla-e2e-host cat /usr/local/libexec/flotilla-host/flotilla-host) \
+  && ok "a build signed with another key is refused by the updater the agent's user may run, and nothing is replaced" || bad "a foreign signature: rc=$rc $OUT"
+hx flotilla-e2e-host sh -c 'rm -rf /var/db/flotilla-host/update'
 cli host revoke e2e-host >/dev/null
 seen flotillad '"msg":"host cut off".*"host":"e2e-host"' && ok "revoked: flotillad cut the connected host off at its next heartbeat" \
   || bad "revoke: $($D logs flotillad 2>&1 | grep '"host' | tail -3)"
@@ -1712,7 +1749,7 @@ for _ in $(seq 1 100); do
 done
 [ -n "$refused" ] && ok "its reconnects are refused" || bad "after revoke: $(hostlog | tail -3)"
 cli host list | grep >/dev/null "^e2e-host  *no .* -  *[0-9-]*T[0-9:.]*Z " && ok "host list shows it revoked, not connected, no certificate" || bad "host list after revoke: $(cli host list 2>&1)"
-hx flotilla-e2e-host sh -c 'pkill -u _flotilla flotilla-host; true'
+hx flotilla-e2e-host sh -c 'kill $(cat /run/flotilla-host-loop.pid) 2>/dev/null; pkill -u _flotilla flotilla-host; true'   # the loop first, or it starts the agent again
 OUT="$(hx flotilla-e2e-host bash /stage/remote-install.sh /stage remove 2>&1)" && rc=0 || rc=$?
 K="$(hx flotilla-e2e-host sh -c 'ls /var/db/flotilla-host/cert.pem /usr/local/libexec/flotilla-host/flotilla-host 2>/dev/null' | wc -l)"
 [ "$rc" = 1 ] && echo "$OUT" | grep >/dev/null "^REMOVE REFUSED: the agent here is enrolled" && [ "$K" = 2 ] \

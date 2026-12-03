@@ -7,6 +7,9 @@ name: images
 
 on:
   workflow_call:
+    secrets:
+      FLOTILLA_RELEASE_KEY:
+        required: true
 
 concurrency:
   group: images-${{ github.sha }}
@@ -32,16 +35,21 @@ jobs:
       - name: Build and push
         env:
           TAG: ${{ steps.tag.outputs.tag }}
+          FLOTILLA_RELEASE_KEY: ${{ secrets.FLOTILLA_RELEASE_KEY }}
         run: |
           set -euo pipefail
           # buildx --push (as other projects' docker.yml does); plain `docker push` had its
           # manifest refused ("denied") by ghcr on 2026-11-08 after the layers were uploaded.
           # No attestations: one plain image manifest per tag.
           docker buildx create --use --name flotilla >/dev/null
+          # the signing time orders host agent releases (ADR-0006 §9): set here, by CI, never by a commit
+          BUILT="$(date +%s)"
           for i in flotillad worker-triage worker-ops worker-bugfix worker-marketing smokescreen; do
             ref="ghcr.io/chipi/flotilla-$i:$TAG"
+            sign=(); [ "$i" != flotillad ] || sign=(--build-arg BUILT="$BUILT" --secret id=release_key,env=FLOTILLA_RELEASE_KEY)
             docker buildx build --push --provenance=false --sbom=false \
               -f "deploy/docker/$i.Dockerfile" --build-arg VERSION="$TAG" \
+              "${sign[@]}" \
               --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
               --label org.opencontainers.image.revision=${{ github.sha }} \
               --metadata-file "/tmp/$i.json" -t "$ref" .

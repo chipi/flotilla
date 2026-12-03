@@ -86,3 +86,6 @@ jobs:
       contents: read
       packages: write
     uses: ./.github/workflows/images.yml
+    secrets:
+      # the host agent's release key (ADR-0006 §9): only images.yml's flotillad build reads it
+      FLOTILLA_RELEASE_KEY: ${{ secrets.FLOTILLA_RELEASE_KEY }}
