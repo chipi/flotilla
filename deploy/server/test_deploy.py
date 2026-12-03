@@ -279,6 +279,16 @@ class DeployUpTest(DeployBase):
         self.assertIn(f"FLOTILLA_TAG={self.new}", r.stdout)
         self.assertNotIn("WARN remote worker bugfix-act", r.stdout)
 
+    def test_a_remote_worker_still_reconnecting_is_waited_for_then_warned_about(self):
+        # 2026-12-03, sha-1b2ca70: right after the up three of the four remote workers read "not connected" (their links were still
+        # reconnecting), so a single look named none of them
+        with open(os.path.join(self.stub, "workers"), "w") as f:
+            f.write('worker bugfix: {"error":"not connected","identity":"w-bugfix-x","ok":false,"remote":true,"version":""}\n')
+        r = self.deploy(self.new, env=dict(self.env, FLOTILLA_REMOTE_TRIES="2", FLOTILLA_REMOTE_SLEEP="0"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"DEPLOY PASS ({self.new})", r.stdout)
+        self.assertIn("WARN remote worker bugfix not connected", r.stdout)
+
     def test_a_good_up_still_passes(self):
         r = self.deploy(self.new)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

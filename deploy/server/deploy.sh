@@ -45,6 +45,7 @@ BACKUPS="$H/backups"
 KEEP="${FLOTILLA_BACKUPS_KEEP:-10}"
 HEALTH_TRIES="${FLOTILLA_HEALTH_TRIES:-30}"
 HEALTH_SLEEP="${FLOTILLA_HEALTH_SLEEP:-2}"
+REMOTE_TRIES="${FLOTILLA_REMOTE_TRIES:-12}"; REMOTE_SLEEP="${FLOTILLA_REMOTE_SLEEP:-5}"
 UP_TRIES="${FLOTILLA_UP_TRIES:-3}"; UP_SLEEP="${FLOTILLA_UP_SLEEP:-10}"
 die() { say "DEPLOY FAIL: $*"; event failure "${TAG:-?}" "$*"; exit 1; }
 
@@ -344,12 +345,20 @@ if [ "$UP_RC" != 0 ] || ! wait_healthy "$TAG"; then
   fi
   die "flotillad or the worker did not come up healthy (no earlier tag to roll back to)"
 fi
-STATUS_OUT="$(docker exec flotillad /usr/local/bin/flotilla status)"
+# a remote worker refused for its version, or not connected, is no failure of this deploy (its machine upgrades after flotillad),
+# but it runs nothing until it does: say so (2026-12-03, a pass with four refused workers and nothing said). Its link reconnects
+# after the restart within seconds, so a "not connected" is looked at again before it is said
+for _ in $(seq 1 "$REMOTE_TRIES"); do
+  STATUS_OUT="$(docker exec flotillad /usr/local/bin/flotilla status)"
+  printf '%s\n' "$STATUS_OUT" | grep -q '^worker [^:]*: .*"error":"not connected".*"remote":true' || break
+  sleep "$REMOTE_SLEEP"
+done
 printf '%s\n' "$STATUS_OUT" | sed 's/^/   /'
-# a remote worker refused for its version is no failure of this deploy (its machine upgrades after flotillad), but it runs nothing
-# until it does: say so (2026-12-03, a pass with four refused workers and nothing said)
 printf '%s\n' "$STATUS_OUT" | sed -n 's/^worker \([^:]*\): .*"error":"refused: \([^"]*\)".*"remote":true.*/\1 \2/p' | while read -r w why; do
   say "WARN remote worker $w refused: $why; set FLOTILLA_TAG=$TAG in its machine's remote stack (deploy/remote/README.md)"
+done
+printf '%s\n' "$STATUS_OUT" | sed -n 's/^worker \([^:]*\): .*"error":"not connected".*"remote":true.*/\1/p' | while read -r w; do
+  say "WARN remote worker $w not connected after $((REMOTE_TRIES * REMOTE_SLEEP))s; its machine's remote stack runs FLOTILLA_TAG=$TAG once it is up (deploy/remote/README.md)"
 done
 printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$TAG" "$COMMIT" pass >> "$LOG"
 event success "$TAG" "up and healthy (previous ${CURRENT:-none})${RESTORED:+; $RESTORED}"
