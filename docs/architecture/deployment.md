@@ -78,8 +78,9 @@ own proxy (`egress-shadow`), so its requests are in a log apart from the live pr
   enrols the agent with a one-time token.
 - **Upgrades are pushed:** `deploy/host/install.sh upgrade`, one host at a time. `flotilla host
   list` shows each agent's version, last contact, clock offset, certificate expiry and allowlist
-  hash. `flotilla host revoke` cuts an agent off in flotillad alone; `install.sh remove` also
-  uninstalls.
+  hash. `flotilla host revoke` cuts an agent off in flotillad alone; `install.sh remove --force` also
+  uninstalls (without `--force`, remove refuses an enrolled agent: use `upgrade` for a new binary
+  or config).
 - **Connects out:** the agent opens one connection to flotillad's host endpoint; nothing on the host
   listens. Which network carries it is the installation's choice (a VPN, a private
   network); mutual TLS is required on any of them.

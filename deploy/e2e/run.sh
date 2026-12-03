@@ -1694,7 +1694,11 @@ done
 [ -n "$refused" ] && ok "its reconnects are refused" || bad "after revoke: $(hostlog | tail -3)"
 cli host list | grep >/dev/null "^e2e-host  *no .* -  *[0-9-]*T[0-9:.]*Z " && ok "host list shows it revoked, not connected, no certificate" || bad "host list after revoke: $(cli host list 2>&1)"
 hx flotilla-e2e-host sh -c 'pkill -u _flotilla flotilla-host; true'
-OUT="$(hx flotilla-e2e-host bash /stage/remote-install.sh /stage remove 2>&1)"
+OUT="$(hx flotilla-e2e-host bash /stage/remote-install.sh /stage remove 2>&1)" && rc=0 || rc=$?
+K="$(hx flotilla-e2e-host sh -c 'ls /var/db/flotilla-host/cert.pem /usr/local/libexec/flotilla-host/flotilla-host 2>/dev/null' | wc -l)"
+[ "$rc" = 1 ] && echo "$OUT" | grep >/dev/null "^REMOVE REFUSED: the agent here is enrolled" && [ "$K" = 2 ] \
+  && ok "remove without --force refuses the enrolled agent and leaves its key and binary" || bad "remove without --force: rc=$rc left=$K $OUT"
+OUT="$(hx flotilla-e2e-host bash /stage/remote-install.sh /stage remove --force 2>&1)"
 R="$(hx flotilla-e2e-host sh -c 'ls -d /usr/local/libexec/flotilla-host /etc/flotilla-host /var/db/flotilla-host /etc/sudoers.d/flotilla-host /var/log/flotilla-host/audit.jsonl 2>/dev/null' | tr '\n' ' ')"
 echo "$OUT" | grep >/dev/null "^REMOVE PASS" && [ "$R" = "/var/log/flotilla-host/audit.jsonl " ] \
   && ok "remove: binary, config, state and sudoers gone; the audit log stays" || bad "remove: $OUT / left: $R"

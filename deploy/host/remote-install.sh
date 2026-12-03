@@ -4,7 +4,8 @@
 #
 #   remote-install.sh STAGE install [--no-service]   the user, files, sudoers, enrolment, the service
 #   remote-install.sh STAGE upgrade [--no-service]   a new binary; restarts the service
-#   remote-install.sh STAGE remove                   stops the service; removes all but the audit log
+#   remote-install.sh STAGE remove [--force]         stops the service; removes all but the audit log
+#                                                    (--force: also an enrolled agent's key and certificate)
 #
 # STAGE holds flotilla-host (the binary), config.json (this host's allowlist), root.crt, agent.env
 # (FLOTILLA_ADDR, FLOTILLA_SERVER_NAME, optional FLOTILLA_HEARTBEAT) and, for install only, token (the
@@ -17,10 +18,10 @@
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
-STAGE="${1:?usage: remote-install.sh STAGE install|upgrade|remove [--no-service]}"
+STAGE="${1:?usage: remote-install.sh STAGE install|upgrade|remove [--no-service|--force]}"
 CMD="${2:?install, upgrade or remove}"
-SERVICE=1
-[ "${3:-}" = --no-service ] && SERVICE=0
+SERVICE=1 FORCE=0
+case "${3:-}" in --no-service) SERVICE=0 ;; --force) FORCE=1 ;; esac
 
 AGENT_USER=_flotilla
 BIN=/usr/local/libexec/flotilla-host/flotilla-host
@@ -185,13 +186,24 @@ service_down() {
 check_launchctl() {
   [ "$OS" = Darwin ] || return 0
   local label
-  label=$(grep -o '"label": *"[^"]*"' "$ETC/config.json" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+  # a config with no launchd action has no label: grep's exit 1 must not end the install (set -e, pipefail)
+  label=$(grep -o '"label": *"[^"]*"' "$ETC/config.json" | head -1 | sed 's/.*"\([^"]*\)"$/\1/' || true)
   [ -n "$label" ] || return 0
   if as_agent /bin/launchctl print "$label" | grep -q 'state = '; then
     say "$AGENT_USER can read $label's state (launchctl print)"
   else
     echo "  WARN: $AGENT_USER cannot read $label's state: its precondition will come back unknown"
   fi
+}
+
+# remove on an enrolled agent deletes the only copy of its key: the host can't come back without a fresh
+# enrolment token (a re-run of a remove-then-install line broke a working install this way, 2026-12-03)
+refuse_enrolled() {
+  [ -s "$STATE/cert.pem" ] && [ "$FORCE" = 0 ] || return 0
+  echo "REMOVE REFUSED: the agent here is enrolled ($STATE/cert.pem). Removing it deletes its key and certificate," >&2
+  echo "  and an install after it needs a new enrolment token. For a new binary or config, use upgrade." >&2
+  echo "  To remove it anyway: flotilla host revoke NAME, then remove --force." >&2
+  exit 1
 }
 
 case "$CMD" in
@@ -217,6 +229,7 @@ upgrade)
   ;;
 remove)
   echo "== remove on $(hostname) ($OS)"
+  refuse_enrolled
   service_down
   rm -f "$SUDOERS" "$BIN"; rmdir "$(dirname "$BIN")" 2>/dev/null || true
   rm -rf "$ETC" "$STATE"

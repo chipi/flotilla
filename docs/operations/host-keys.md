@@ -119,15 +119,15 @@ Every host needs reinstalling, over SSH.
 4. **Reinstall each host** with the new root and a new token:
 
    ```bash
-   deploy/host/install.sh remove HOST
+   deploy/host/install.sh remove HOST --force   # an enrolled agent: remove refuses it without --force
    flotilla host enrolment HOST          # a single-use token, 15 minutes: into a mode-600 file
    deploy/host/install.sh install HOST --ref <version> --os <os> --arch <arch> --config <its config> \
      --root ~/flotilla-keys/inter-2/root.crt --addr <flotillad's endpoint> --server-name <its name> \
      --token-file <the token file>
    ```
 
-   `remove` deletes the host's key and certificate and keeps its audit log, so the host enrols with
-   a new key.
+   `remove --force` deletes the host's key and certificate and keeps its audit log, so the host
+   enrols with a new key.
 
 5. **Check** `flotilla host list`, then `flotilla autonomy unfreeze --reason "..."`.
 6. **Keep the new root's key offline; destroy the old root and intermediate keys.**
@@ -156,8 +156,8 @@ attempt and retries with a backoff of at most 90 seconds, so it connects without
 
 **The host or its key may be compromised:** `flotilla host revoke HOST`. flotillad cuts a connected
 host off at its next heartbeat and refuses it from then on, without needing access to the host.
-To bring it back after the investigation, reinstall it (`install.sh remove`, then `install` with a
-new token), so that it enrols with a new key.
+To bring it back after the investigation, reinstall it (`install.sh remove --force`, then `install`
+with a new token), so that it enrols with a new key.
 
 ## If a key leaked
 

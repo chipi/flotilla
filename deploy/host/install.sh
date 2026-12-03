@@ -5,8 +5,10 @@
 #   deploy/host/install.sh install SSH_TARGET --ref REF --os darwin|linux --arch amd64|arm64 \
 #       --config FILE --root FILE --addr HOST:PORT --server-name NAME --token-file FILE [--heartbeat 30s]
 #   deploy/host/install.sh upgrade SSH_TARGET --ref REF --os ... --arch ... [--config FILE]
-#   deploy/host/install.sh remove  SSH_TARGET
+#   deploy/host/install.sh remove  SSH_TARGET [--force]
 #
+# remove refuses an enrolled agent (its key would be gone, and only a new enrolment token brings it back):
+# revoke it first (`flotilla host revoke NAME`) and pass --force. For a new binary or config, use upgrade.
 # --ref: the commit or tag the binary is built from (in a temporary worktree, with the pinned golang
 # image on the dev Docker engine). --config: this host's allowlist (internal/hostcfg). --root: the root
 # CA's certificate. --token-file: the enrolment token (`flotilla host enrolment NAME`), mode 600; it
@@ -19,12 +21,13 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 IMG="golang@sha256:cfa27959837144bf4649802ba38e59daffd0dd2a7994aa83daaf113285b0f551"  # golang:1.26, as scripts/go.sh
 D="docker --context ${DOCKER_CONTEXT_DEV:-dev}"
 
-usage() { sed -n '2,15p' "$0" >&2; exit 2; }
+usage() { sed -n '2,18p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 CMD=$1 TARGET=$2; shift 2
-REF='' GOOS='' GOARCH='' CONFIG='' ROOTCRT='' ADDR='' NAME='' TOKEN='' HEARTBEAT=30s
+REF='' GOOS='' GOARCH='' CONFIG='' ROOTCRT='' ADDR='' NAME='' TOKEN='' HEARTBEAT=30s FORCE=''
 while [ $# -gt 0 ]; do
   case $1 in
+    --force) [ "$CMD" = remove ] || usage; FORCE=--force; shift; continue ;;
     --ref) REF=$2 ;; --os) GOOS=$2 ;; --arch) GOARCH=$2 ;; --config) CONFIG=$2 ;; --root) ROOTCRT=$2 ;;
     --addr) ADDR=$2 ;; --server-name) NAME=$2 ;; --token-file) TOKEN=$2 ;; --heartbeat) HEARTBEAT=$2 ;;
     *) usage ;;
@@ -83,5 +86,5 @@ esac
 REMOTE="$(on_target 'mktemp -d /tmp/flotilla-stage.XXXXXX')"
 if [ "$TARGET" = local ]; then cp -p "$STAGE"/* "$REMOTE/"; else scp -q -p "$STAGE"/* "$TARGET:$REMOTE/"; fi
 echo "== $CMD on $TARGET"
-if [ "$TARGET" = local ]; then sudo /bin/bash "$REMOTE/remote-install.sh" "$REMOTE" "$CMD"
-else ssh -t "$TARGET" "sudo /bin/bash '$REMOTE/remote-install.sh' '$REMOTE' $CMD"; fi
+if [ "$TARGET" = local ]; then sudo /bin/bash "$REMOTE/remote-install.sh" "$REMOTE" "$CMD" $FORCE
+else ssh -t "$TARGET" "sudo /bin/bash '$REMOTE/remote-install.sh' '$REMOTE' $CMD $FORCE"; fi
