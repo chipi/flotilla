@@ -137,6 +137,8 @@ start_launchd() {
   for i in $(seq 1 30); do launchctl print system/$LABEL >/dev/null 2>&1 || break; sleep 1; done
   for i in 1 2 3; do
     launchctl bootstrap system "$PLIST" && return 0
+    # 5 also means it is loaded already (the MacBook, 2026-12-03): running is what the install wants
+    launchctl print system/$LABEL >/dev/null 2>&1 && return 0
     sleep 2
   done
   die "launchd: $LABEL not loaded"

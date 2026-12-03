@@ -130,6 +130,14 @@ class StartService(unittest.TestCase):
         self.assertIn("AFTER", p.stdout)
         self.assertEqual([c for c in calls(d) if c.startswith("launchctl bootstrap")], ["launchctl bootstrap system /x.plist"])
 
+    def test_launchd_already_loaded_is_not_a_failure(self):
+        # bootout left it loaded (print keeps finding it) and bootstrap says 5: the agent runs, the install goes on
+        d = stubs({"launchctl": '[ "$1" = bootstrap ] && { echo "Bootstrap failed: 5" >&2; exit 5; }; exit 0', "sleep": ""})
+        p = run("die() { echo \"INSTALL FAIL: $*\" >&2; exit 1; }\n" + function("start_launchd") + "start_launchd\necho AFTER\n",
+                {"PATH": d + os.pathsep + os.environ["PATH"], "LABEL": "com.flotilla.host", "PLIST": "/x.plist"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("AFTER", p.stdout)
+
     def test_launchd_that_never_loads_fails_the_install(self):
         d = stubs({"launchctl": '[ "$1" = bootstrap ] && exit 5; [ "$1" = print ] && exit 113; exit 0', "sleep": ""})
         p = run("die() { echo \"INSTALL FAIL: $*\" >&2; exit 1; }\n" + function("start_launchd") + "start_launchd\necho AFTER\n",
