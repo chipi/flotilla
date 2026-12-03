@@ -23,8 +23,8 @@ control-plane host): deploy the same tag on both.
 On the machine, as the operator's user, in `FLOTILLA_REMOTE` (for example `~/flotilla-remote`):
 
 1. **Layout**, mode 700: `secrets/`, `app/`, `state/w-bugfix/`, `state/w-bugfix-act/`, `state/w-bugfix-fix/`,
-   `follow/`, `scratch/`, `scratch-fix/`. Make `follow/` before the first up: Docker would make a missing one
-   owned by root, and the links could not write to it.
+   `follow/`, `scratch/`, `scratch-fix/`. Make `follow/` before the first up: Docker would make a
+   missing one owned by root, and the links could not write to it.
 2. **`secrets/`**, each file mode 600, never printed:
    - `worker-bugfix.token`, `worker-bugfix-act.token`, `worker-bugfix-fix.token`: 32 random bytes
      as hex each (`openssl rand -hex 32`); they stay on this machine, between each link and its worker.
@@ -92,21 +92,23 @@ On the machine, as the operator's user, in `FLOTILLA_REMOTE` (for example `~/flo
    deploy/remote/docker-compose.yml up -d` (a user unit can run it).
 9. **Follow flotillad** (user units, no root): the stack moves to flotillad's version by itself.
    A link refused for its version writes flotillad's tag to
-   `follow/<identity>.version` (one directory every link shares: systemd's path watch cannot see a file
-   under a wildcard directory such as `state/*/`); the path unit starts `follow.sh`, which checks out that
-   commit of `origin/main` in the deploy checkout, sets `FLOTILLA_TAG` in `.env` and restarts
-   `flotilla-remote.service` (a user unit that runs step 8's up). It follows only a tag of a
-   commit on `origin/main`, and tries one tag once in 10 minutes. It expects the deploy checkout
-   at `~/deploy/flotilla` and the stack in `~/flotilla-remote`:
+   `follow/<identity>.version` (one directory every link shares: systemd's path watch cannot see a
+   file under a wildcard directory such as `state/*/`); the path unit starts `follow.sh`, which
+   checks out that commit of `origin/main` in the deploy checkout, sets `FLOTILLA_TAG` in `.env`
+   and restarts `flotilla-remote.service` (a user unit that runs step 8's up). It follows only a
+   tag of a commit on `origin/main`, and tries one tag once in 10 minutes. It expects the deploy
+   checkout at `~/deploy/flotilla` and the stack in `~/flotilla-remote`:
 
    ```bash
    cp deploy/remote/flotilla-remote-follow.{path,service} ~/.config/systemd/user/
    systemctl --user daemon-reload && systemctl --user enable --now flotilla-remote-follow.path
    ```
 
-   A link older than this (before 2026-12-03) writes nothing: set `FLOTILLA_TAG` by hand once. A link
-   older than `-follow` writes `state/<identity>/flotillad-version`, which `follow.sh` still reads but the
-   path unit never sees: start `flotilla-remote-follow.service` by hand once.
+   A link older than this (before 2026-12-03) writes nothing: set `FLOTILLA_TAG` by hand once. A
+   link older than `-follow` writes `state/<identity>/flotillad-version`, which `follow.sh` still
+   reads but the path unit never sees: start `flotilla-remote-follow.service` by hand once.
+   Install the path unit together with the `follow.sh` beside it: an older `follow.sh` does not read
+   `follow/`, leaves the note, and systemd stops the unit (`start-limit-hit`).
    An overlay compose file from an installation's own repo is not moved; the installation keeps
    it current.
 
