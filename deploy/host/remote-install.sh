@@ -129,6 +129,24 @@ enrol() {
   rm -f "$STAGE/token"
 }
 
+# bootout returns before the old job is gone; a bootstrap while it unloads fails with 5 (Input/output error), and the
+# agent stays down (2026-12-03). Wait for it to go, and try the bootstrap three times.
+start_launchd() {
+  local i
+  launchctl bootout system/$LABEL 2>/dev/null || true
+  for i in $(seq 1 30); do launchctl print system/$LABEL >/dev/null 2>&1 || break; sleep 1; done
+  for i in 1 2 3; do
+    launchctl bootstrap system "$PLIST" && return 0
+    sleep 2
+  done
+  die "launchd: $LABEL not loaded"
+}
+
+# restart, not enable --now: a running agent would keep its old binary (2026-12-03)
+start_systemd() {
+  systemctl daemon-reload && systemctl enable flotilla-host && systemctl restart flotilla-host
+}
+
 service_up() {
   [ "$SERVICE" = 1 ] || { say "service: not installed (--no-service)"; return; }
   local f
@@ -150,8 +168,7 @@ service_up() {
     plutil -lint "$PLIST.new" >/dev/null || die "the launchd plist does not parse"
     chown root:wheel "$PLIST.new"; chmod 644 "$PLIST.new"; mv -f "$PLIST.new" "$PLIST"
     touch "$LOGDIR/agent.log"; chown "$AGENT_USER" "$LOGDIR/agent.log"; chmod 640 "$LOGDIR/agent.log"
-    launchctl bootout system/$LABEL 2>/dev/null || true
-    launchctl bootstrap system "$PLIST"
+    start_launchd
     say "launchd: $LABEL loaded"
   else
     {
@@ -167,8 +184,8 @@ service_up() {
       echo '[Install]'
       echo 'WantedBy=multi-user.target'
     } > "$UNIT"
-    systemctl daemon-reload && systemctl enable --now flotilla-host
-    say "systemd: flotilla-host enabled and started"
+    start_systemd
+    say "systemd: flotilla-host enabled and restarted"
   fi
 }
 
