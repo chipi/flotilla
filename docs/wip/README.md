@@ -13,8 +13,8 @@ prioritized task lists. Promotion targets:
 
 ## Open notes
 
-- [Homelab carry-over backlog](homelab-carryover-backlog.md): the open fleet and flotilla items left behind in the
-  homelab's fleet-items and flotilla-items notes (moved 2026-12-12).
+- [Homelab carry-over backlog](homelab-carryover-backlog.md): the open fleet and flotilla
+  items left behind in the homelab's fleet-items and flotilla-items notes (moved 2026-12-12).
 - [Closing the initial vision](vision-plan.md): the MVP, its steps in the operator's order, where
   each stands, and what else is open.
 - [Pipeline v1 plan](pipeline-v1-plan.md): cases, policy and the first write in shadow (ADR-0005,
