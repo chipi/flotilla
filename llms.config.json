@@ -8,6 +8,7 @@
   "max_bytes": 30000,
   "purposes": {
     "fleetd/README.md": "the retired supervisor",
+    "docs/wip/homelab-carryover-backlog.md": "open fleet items from the homelab",
     "docs/rfc/RFC-0017-performance-watch.md": "a performance watch",
     "docs/rfc/RFC-0018-hosts-observe-diagnose-act.md": "three layers for every host",
     "docs/rfc/RFC-0006-fleet-packs.md": "Accepted → ADR-0013: a fleet as a pack of files, shared and promoted",
