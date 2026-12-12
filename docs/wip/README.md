@@ -27,6 +27,8 @@ prioritized task lists. Promotion targets:
   2026-11-26); where each stands and what to settle first.
 - [The operator fleet](operator-fleet-plan.md): ops becomes operator, on every host; the cases backed
   by 60 days of incidents, the rungs, and the order (2026-11-26).
+- [eval-harness feedback (fleet)](eval-harness-feedback-fleet.md): the fleet session's running log of
+  eval-harness friction (moved from the homelab 2026-12-12).
 
 Closed notes are listed in their history entry ([0003](../history/0003-wip-notes-closed.md)).
 

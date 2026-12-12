@@ -145,6 +145,7 @@ nav:
     - "The operator fleet: a plan backed by what broke": wip/operator-fleet-plan.md
     - "Operator fleet, step 1: build plan": wip/operator-step1-build.md
     - "Operator fleet, step 1: where it stands": wip/operator-step1-status.md
+    - "eval-harness feedback (fleet)": wip/eval-harness-feedback-fleet.md
   - History:
     - Overview: history/README.md
     - 0000 — The evaluation that started flotilla: history/0000-origin-evaluation.md
@@ -168,6 +169,8 @@ nav:
       - "RFC-0005: remediation fleet": history/origin/RFC-0005-remediation-fleet-post-reboot-recovery.md
       - "ADR-0008: fleet daemon tech": history/origin/ADR-0008-fleet-daemon-tech-and-framework-non-adoption.md
       - "0005: bake-off matrix": history/origin/0005-bakeoff-matrix-arc.md
+      - "0009: fleet notes handed over": history/origin/0009-fleet-notes-handed-over.md
+      - "0010: fleet wip notes closed": history/origin/0010-fleet-wip-notes-closed.md
 
 extra:
   social:
