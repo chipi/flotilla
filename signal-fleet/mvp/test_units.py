@@ -572,6 +572,69 @@ class TestLedgerDedup(unittest.TestCase):
         self.assertTrue(out.startswith("MUTED"), f"expected mute honored, got: {out}")
 
 
+class TestTrackedOpenIssue(unittest.TestCase):
+    """A new error the ledger already tracks in an OPEN issue is that issue's recurrence before any model runs. Without it the
+    recurrence depended on the model saying file: on 2026-12-07..14 v1's model filed 9 and dismissed 10 of the same Orrery error,
+    each a new GlitchTip issue matching open orrery#644 on norm_key, and every dismissal was a recurrence #644 never heard of."""
+
+    TITLE = "TypeError: Failed to fetch"
+
+    def setUp(self):
+        import tempfile
+        import orchestrator
+        self.orch = orchestrator
+        self._tmp = tempfile.NamedTemporaryFile("w", suffix=".tsv", delete=False)
+        self._tmp.close()
+        self._orig = (filing.FILED, filing._gh, filing.issue_state, orchestrator.triage.triage)
+        filing.FILED = self._tmp.name
+        self.gh_calls, self.model_calls = [], []
+        filing._gh = lambda m, p, payload=None: self.gh_calls.append((m, p, payload)) or {"number": 99, "html_url": "u/99"}
+        self.state = {"state": "open", "labels": [], "closed_at": None, "url": "u/644", "title": "i18n registry fetch fails"}
+        filing.issue_state = lambda repo, num: dict(self.state)
+        orchestrator.triage.triage = lambda sig, *a, **k: self.model_calls.append(sig) or {"disposition": "dismiss", "reason": "model"}
+        self.sig = _psig("glitchtip:API-NEW", self.TITLE, culprit="registry.ts in load")
+        filing._ledger_write([{"fingerprint": "glitchtip:API-OLD", "repo": "example/api", "issue": "644", "group_key": "",
+                               "norm_key": filing.normalized_key(self.sig)}])
+
+    def tearDown(self):
+        filing.FILED, filing._gh, filing.issue_state, self.orch.triage.triage = self._orig
+        os.unlink(self._tmp.name)
+
+    def test_an_open_tracked_issue_takes_the_recurrence_and_no_model_runs(self):
+        d = self.orch._triage_or_defer(self.sig)
+        self.assertEqual(self.model_calls, [])
+        self.assertEqual(d["disposition"], "file")
+        self.assertIn("example/api#644", d["reason"])
+        self.assertEqual((d["_meta"]["model"], d["_meta"]["gates"]), ("none(tracked)", "tracked:norm_key"))
+        out = filing.file_or_update(self.sig, actions.build_issue(self.sig, d["file"]), d["file"]["work_type"])
+        self.assertTrue(out.startswith("COMMENTED: recurrence on example/api#644"), out)
+        self.assertFalse(any(m == "POST" and p.endswith("/issues") for m, p, _ in self.gh_calls), self.gh_calls)
+
+    def test_a_closed_issue_leaves_it_to_the_model(self):
+        self.state.update(state="closed")
+        self.assertEqual(self.orch._triage_or_defer(self.sig)["reason"], "model")
+
+    def test_a_muted_issue_leaves_it_to_the_model(self):
+        self.state.update(labels=[filing.MUTE_LABEL])
+        self.assertEqual(self.orch._triage_or_defer(self.sig)["reason"], "model")
+
+    def test_no_tracked_issue_leaves_it_to_the_model_without_a_github_read(self):
+        filing._ledger_write([])
+        filing.issue_state = lambda repo, num: self.fail("no ledger row: GitHub is not read")
+        self.assertEqual(self.orch._triage_or_defer(self.sig)["reason"], "model")
+
+    def test_a_failed_lookup_leaves_it_to_the_model(self):
+        def down(repo, num):
+            raise RuntimeError("github down")
+        filing.issue_state = down
+        self.assertEqual(self.orch._triage_or_defer(self.sig)["reason"], "model")
+
+    def test_a_rollup_row_leaves_it_to_the_model(self):
+        filing._ledger_write([{"fingerprint": "glitchtip:API-NEW", "repo": "example/api", "issue": "7",
+                               "group_key": filing.ROLLUP_PREFIX + "api", "norm_key": ""}])
+        self.assertEqual(self.orch._triage_or_defer(self.sig)["reason"], "model")
+
+
 class TestFilingLink(unittest.TestCase):
     """A fingerprint matched on another key gets a linked row naming the issue; ledger_lookup
     never returns linked rows, so no decision changes and no mute spreads through a link."""

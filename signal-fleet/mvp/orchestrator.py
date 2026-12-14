@@ -114,9 +114,37 @@ def _save_defer_counts(d):
         print("  defer state write failed:", e)
 
 
+def _tracked(sig):
+    """A file decision for a signal an open issue already tracks (filing.tracked_open_issue), so filing comments the
+    recurrence on that issue; None otherwise, and when the lookup fails: then the model decides, as before."""
+    import filing
+    try:
+        prior = filing.tracked_open_issue(sig)
+    except Exception as e:  # noqa: BLE001 -- the check only saves a model call; the model is the fallback
+        print(f"  tracked-issue check failed, the model decides: {type(e).__name__}: {e}")
+        return None
+    if not prior:
+        return None
+    ref, dim = f"{prior['repo']}#{prior['issue']}", prior.get("_dim", "")
+    print(f"  tracked: open {ref} (matched on {dim}); a recurrence, no model")
+    return {"disposition": "file",
+            "reason": f"tracked: a recurrence of open {ref} (matched on {dim}); decided without the model",
+            "certainty": "high",
+            "file": {"work_type": "bug", "title": prior.get("_title") or sig.get("alertname", ""),
+                     "symptom": f"a recurrence of {ref}", "area": "",
+                     "evidence": [f"ledger match on {dim}: {sig.get('fingerprint', '')} -> {ref}"], "acceptance": []},
+            "_meta": {"model": "none(tracked)", "prompt_ver": config.TRIAGE_PROMPT_VER, "prompt_sha": triage.PROMPT_SHA,
+                      "gates": f"tracked:{dim}", "probes": [], "n_probes": 0, "table_miss": 0, "cost_usd": 0.0,
+                      "certainty": "high", "turns": 0, "quirks": "", "cap_hits": 0, "usage": {}}}
+
+
 def _triage_or_defer(sig):
     """triage.triage(), except a transient failure returns None (retry next cycle)
-    until the same occurrence has deferred DEFER_LIMIT times in a row."""
+    until the same occurrence has deferred DEFER_LIMIT times in a row. A signal an
+    open issue already tracks is that issue's recurrence before any model runs."""
+    tracked = _tracked(sig)
+    if tracked:
+        return tracked
     counts = _defer_counts()
     key = sig.get("occurrence_id") or sig.get("fingerprint", "")
     try:
