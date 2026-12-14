@@ -629,6 +629,22 @@ class TestTrackedOpenIssue(unittest.TestCase):
         filing.issue_state = down
         self.assertEqual(self.orch._triage_or_defer(self.sig)["reason"], "model")
 
+    def test_the_coarse_keys_leave_it_to_the_model(self):
+        sig = {"fingerprint": "grafana:new", "source": "grafana", "alertname": "Container near its memory limit on prod (>85%)",
+               "labels": {"instance": "homelab", "container": "cadvisor"}, "raw": {}}
+        repo = filing.repo_for(sig)
+        filing._ledger_write([{"fingerprint": "grafana:old", "repo": repo, "issue": "116", "group_key": "",
+                               "norm_key": filing.normalized_key(sig),
+                               "alert_key": filing.alert_key(repo, "grafana", sig["alertname"])}])
+        self.assertEqual(self.orch._triage_or_defer(sig)["reason"], "model")
+        self.assertIsNotNone(filing.ledger_lookup("grafana:new", norm_key=filing.normalized_key(sig)),
+                             "filing itself still matches it after a model's file")
+
+    def test_the_same_fingerprint_is_tracked_whatever_its_source(self):
+        sig = {"fingerprint": "grafana:same", "source": "grafana", "alertname": "Corpus backup older than 26h", "labels": {}, "raw": {}}
+        filing._ledger_write([{"fingerprint": "grafana:same", "repo": filing.repo_for(sig), "issue": "2455", "group_key": "", "norm_key": ""}])
+        self.assertEqual(self.orch._triage_or_defer(sig)["_meta"]["gates"], "tracked:fingerprint")
+
     def test_a_rollup_row_leaves_it_to_the_model(self):
         filing._ledger_write([{"fingerprint": "glitchtip:API-NEW", "repo": "example/api", "issue": "7",
                                "group_key": filing.ROLLUP_PREFIX + "api", "norm_key": ""}])

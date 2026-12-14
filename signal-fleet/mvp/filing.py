@@ -527,9 +527,11 @@ def ledger_lookup(fingerprint, group_key="", norm_key="", alert_key="", is_open=
 def tracked_open_issue(signal):
     """The open, unmuted, non-rollup issue the ledger already tracks this signal in, as ledger_lookup finds it, or None.
     Read before the model: such a signal is that issue's recurrence whatever a model would say of it, and the model's dismiss
-    lost it (v1 on 2026-12-07..14: 10 of 19 new issues of one Orrery error matching open #644 on norm_key). Keys as
-    _file_or_update makes them, except the group key, which has the alert name only: there is no drafted title yet, so it
-    can match less than filing would, never more. Reads the ledger and GitHub; writes nothing."""
+    lost it (v1 on 2026-12-07..14: 10 of 19 new issues of one Orrery error matching open #644 on norm_key). Only the
+    exact keys: the fingerprint, and a GlitchTip error's norm_key (exception type, skeleton and crash frame). A Grafana
+    norm_key, the alert_key and the group_key are left to filing after the model: in a replay of 14 days (489 model
+    decisions) they matched an alert to another container's, endpoint's or enricher's open issue (a container's memory
+    alert onto evals-inspector's, any slow endpoint onto /notifications'). Reads the ledger and GitHub; writes nothing."""
     if is_dev_signal(signal) or is_shadow_signal(signal):
         return None
     repo = repo_for(signal)
@@ -542,8 +544,7 @@ def tracked_open_issue(signal):
             states[(rp, n)] = issue_state(rp, n)
         return states[(rp, n)]
     prior = ledger_lookup(signal.get("fingerprint", ""),
-                          group_key_for(signal.get("alertname", ""), "", (signal.get("labels") or {}).get("project", "")),
-                          normalized_key(signal), alert_key(repo, signal.get("source", ""), signal.get("alertname", "")),
+                          norm_key=normalized_key(signal) if signal.get("source") == "glitchtip" else "",
                           is_open=lambda rp, n: state(rp, n)["state"] == "open",
                           first_seen=signal.get("startsAt", "") if signal.get("source") == "glitchtip" else "")
     if not prior or str(prior.get("group_key", "")).startswith(ROLLUP_PREFIX):
