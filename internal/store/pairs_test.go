@@ -432,3 +432,81 @@ func TestTheLiveSidesQueryUsesAnIndex(t *testing.T) {
 		t.Fatalf("the live side's query plan: %s", got)
 	}
 }
+
+// The live side's plans and case events are read once per input too; each was a scan of its whole table (2026-12-14: versions and pairs of
+// triage/cycle past the CLI's 30 s timeout on the installation's store).
+func TestTheLiveSidesPlansAndEventsUseAnIndex(t *testing.T) {
+	s := openTest(t)
+	for _, c := range []struct{ query, index string }{
+		{strings.Replace(livePlansQuery, "?", "'x'", 1), "plans_run"},
+		{strings.NewReplacer("e.detail >= ?", "e.detail >= 'run x:'", "e.detail < ?", "e.detail < 'run x;'").Replace(liveEventsQuery), "case_events_detail"},
+	} {
+		rows, err := s.db.Query("EXPLAIN QUERY PLAN " + c.query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		if got := strings.Join(plan, "; "); !strings.Contains(got, "INDEX "+c.index) {
+			t.Fatalf("%s: %s", c.index, got)
+		}
+	}
+}
+
+// A pairs answer reads each input's shadow records by input and routine. With only the (input_key, subject) and (routine, version) indexes
+// SQLite took the routine's and read every record of the version for each input (2026-12-14, the installation's store: 3,361 inputs x 7,413
+// records, 92% of the answer's time in the profile).
+func TestAnInputsShadowRecordsAreReadByIndex(t *testing.T) {
+	s := openTest(t)
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN SELECT id FROM shadow_records WHERE 1 = 1 AND input_key = 'x' AND routine = 'r@v2' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if got := strings.Join(plan, "; "); !strings.Contains(got, "INDEX shadow_records_input_routine") || strings.Contains(got, "TEMP B-TREE") {
+		t.Fatalf("an input's shadow records: %s", got)
+	}
+}
+
+// A run's events are the ones whose detail starts "run <id>:" and no others: not another run whose id starts the same.
+func TestTheLiveSideFindsOnlyItsOwnRunsEvents(t *testing.T) {
+	s, ctx := pairWorld(t)
+	k := func(v string) Key { return Key{"target", v} }
+	for _, c := range []struct{ target, detail string }{{"a", "run live-1: found"}, {"b", "run live-10: found"}, {"c", "run live-1"}} {
+		key := k("backup/" + c.target)
+		if _, _, err := s.DetectIncident(ctx, NewCase{Kind: "backup", Target: c.target, Keys: []Key{key}, Canonical: key}, "triage/cycle", c.detail); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ps, err := s.Pairs(ctx, PairQuery{Routine: "triage/cycle", Version: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := byKey(ps)
+	if p := m["live-1|target=backup/a"]; p.Live == nil || p.Live.Outcome != "open" {
+		t.Fatalf("its own run's event: %+v", ps)
+	}
+	if _, ok := m["live-1|target=backup/b"]; ok {
+		t.Fatalf("another run's event (live-10) read as live-1's: %+v", ps)
+	}
+	if _, ok := m["live-1|target=backup/c"]; ok {
+		t.Fatalf("a detail with no colon after the id read as an event of the run: %+v", ps)
+	}
+}

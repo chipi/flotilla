@@ -554,6 +554,13 @@ var schema = []string{
 	ALTER TABLE slack_asks ADD COLUMN answers TEXT NOT NULL DEFAULT '["approve","reject"]';`,
 	// RFC-0018 §10: the host's read_ceiling as its agent reported it, for the host check (auto, off, or '' when not reported).
 	`ALTER TABLE hosts ADD COLUMN read_ceiling TEXT NOT NULL DEFAULT '';`,
+	// A shadow version's pairs read, per input, its shadow records (by input and routine: SQLite took the routine index and read every record
+	// of the version for each input), the live plans (and whether each reached a host) and the case events: by index, not a scan per input
+	// (2026-12-14: versions and pairs of triage/cycle past the CLI's 30 s timeout).
+	`CREATE INDEX shadow_records_input_routine ON shadow_records(input_key, routine, id);
+	CREATE INDEX plans_run ON plans(run_id, id);
+	CREATE INDEX host_executions_plan ON host_executions(plan_id);
+	CREATE INDEX case_events_detail ON case_events(detail);`,
 }
 
 // Run statuses. "interrupted" is a run flotillad found unfinished when it started; "cancelled" is a run

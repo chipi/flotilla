@@ -89,6 +89,7 @@ type PairQuery struct {
 	Routine      string
 	Version      int
 	Since, Until string // the live run's start, as stored (UTC)
+	CountOnly    bool   // the counts without each side's stations and texts (a version list reads every version's count)
 }
 
 // Pairs reads a version's pairs. The shadow side is its shadow records of the input; the live side is what the live run of the input did
@@ -129,13 +130,21 @@ func (s *Store) Pairs(ctx context.Context, q PairQuery) (PairSet, error) {
 		inputs = append(inputs, x)
 	}
 	rows.Close()
+	// each live version's hash, read once: every query here waits its turn on the store's one connection, so a lookup per input or per
+	// pair, thousands of inputs over a few weeks, is what made the answer slow (2026-12-14)
+	hashes := map[int]string{}
+	if vs, err := s.Versions(ctx, q.Routine); err == nil {
+		for _, v := range vs {
+			hashes[v.Version] = v.Hash
+		}
+	}
 	for _, in := range inputs {
 		recs, err := s.ShadowRecords(ctx, ShadowRecordFilter{InputKey: in.key, Routine: key})
 		if err != nil {
 			return out, err
 		}
 		shadow := shadowSides(recs, q.Version, in.hash, in.shadowRun)
-		live, err := s.liveSides(ctx, in.key, q.Routine, in.liveVersion, shadow)
+		live, err := s.liveSides(ctx, in.key, in.liveVersion, hashes[in.liveVersion], shadow)
 		if err != nil {
 			return out, err
 		}
@@ -166,13 +175,26 @@ func (s *Store) Pairs(ctx context.Context, q PairQuery) (PairSet, error) {
 			out.Pairs = append(out.Pairs, p)
 		}
 	}
+	if q.CountOnly {
+		return out, nil
+	}
+	// a run's stations once, however many subjects it decided
+	byRun := map[string][]PairStation{}
+	stationsOf := func(run string) []PairStation {
+		if st, ok := byRun[run]; ok {
+			return st
+		}
+		st, _ := s.stations(ctx, run)
+		byRun[run] = st
+		return st
+	}
 	for i := range out.Pairs {
 		p := &out.Pairs[i]
 		if p.Live != nil {
-			p.Live.Stations, _ = s.stations(ctx, p.InputKey)
+			p.Live.Stations = stationsOf(p.InputKey)
 		}
 		if p.Shadow != nil {
-			p.Shadow.Stations, _ = s.stations(ctx, p.Shadow.RunID)
+			p.Shadow.Stations = stationsOf(p.Shadow.RunID)
 		}
 	}
 	return out, nil
@@ -180,7 +202,7 @@ func (s *Store) Pairs(ctx context.Context, q PairQuery) (PairSet, error) {
 
 // PairsFor is how many pairs a version has: subjects the shadow version and the live version both decided on one input.
 func (s *Store) PairsFor(ctx context.Context, routine string, version int) (int, error) {
-	ps, err := s.Pairs(ctx, PairQuery{Routine: routine, Version: version})
+	ps, err := s.Pairs(ctx, PairQuery{Routine: routine, Version: version, CountOnly: true})
 	return ps.Paired, err
 }
 
@@ -260,18 +282,20 @@ func cut(s string, n int) string {
 	return s
 }
 
+// The live side's per-input lookups. Each runs once per input, so each must use an index: a scan of the whole table per input grows with
+// the inputs times the table (2026-12-14: versions and pairs of triage/cycle past the CLI's 30 s timeout). A run's events are found by the
+// "run <id>:" prefix their writers put on the detail, as a range on case_events_detail (';' follows ':'), which LIKE cannot use.
+const (
+	livePlansQuery = `SELECT p.case_id, p.action, p.params, p.outcome, p.decided_at,
+		(SELECT COUNT(*) FROM host_executions h WHERE h.plan_id = p.id) FROM plans p WHERE p.run_id = ? ORDER BY p.id`
+	liveEventsQuery = `SELECT c.id, c.canonical_key, e.kind, e.to_status, e.detail, e.at FROM case_events e JOIN cases c ON c.id = e.case_id
+		WHERE e.detail >= ? AND e.detail < ? ORDER BY e.seq`
+)
+
 // liveSides is what the live run of an input decided, for the subjects the shadow decided and for the ones only it did: its ledger decisions,
 // its plans (sent to a host or not) and the changes it made to cases and incidents.
-func (s *Store) liveSides(ctx context.Context, inputKey, routine string, version int, shadow map[string]*PairSide) (map[string]*PairSide, error) {
+func (s *Store) liveSides(ctx context.Context, inputKey string, version int, hash string, shadow map[string]*PairSide) (map[string]*PairSide, error) {
 	out := map[string]*PairSide{}
-	hash := ""
-	if vs, err := s.Versions(ctx, routine); err == nil {
-		for _, v := range vs {
-			if v.Version == version {
-				hash = v.Hash
-			}
-		}
-	}
 	mk := func(at string) *PairSide { return &PairSide{Version: version, Hash: hash, RunID: inputKey, At: at} }
 	// ledger decisions of the run, in a live namespace
 	rows, err := s.rdb.QueryContext(ctx, `SELECT `+entrySubject+`, e.row, e.written_at FROM ledger_entries e WHERE e.run_id = ? AND e.kind = 'decision' AND instr(e.namespace, '@v') = 0 ORDER BY e.seq`, inputKey)
@@ -292,8 +316,7 @@ func (s *Store) liveSides(ctx context.Context, inputKey, routine string, version
 	}
 	rows.Close()
 	// plans of the run, and whether each was sent to a host
-	rows, err = s.rdb.QueryContext(ctx, `SELECT p.case_id, p.action, p.params, p.outcome, p.decided_at,
-		(SELECT COUNT(*) FROM host_executions h WHERE h.plan_id = p.id) FROM plans p WHERE p.run_id = ? ORDER BY p.id`, inputKey)
+	rows, err = s.rdb.QueryContext(ctx, livePlansQuery, inputKey)
 	if err != nil {
 		return nil, err
 	}
@@ -317,8 +340,7 @@ func (s *Store) liveSides(ctx context.Context, inputKey, routine string, version
 	}
 	rows.Close()
 	// what the run did to a case, or to the case a detection key names: "run <id>: ..." on its timeline, and an incident cleared in its window
-	rows, err = s.rdb.QueryContext(ctx, `SELECT c.id, c.canonical_key, e.kind, e.to_status, e.detail, e.at FROM case_events e JOIN cases c ON c.id = e.case_id
-		WHERE e.detail LIKE ? ESCAPE '\' ORDER BY e.seq`, "run "+likeEscape(inputKey)+":%")
+	rows, err = s.rdb.QueryContext(ctx, liveEventsQuery, "run "+inputKey+":", "run "+inputKey+";")
 	if err != nil {
 		return nil, err
 	}
