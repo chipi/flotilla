@@ -2384,6 +2384,27 @@ class TestEdgeGate(unittest.TestCase):
         self.assertEqual(d["disposition"], "escalate")
 
 
+class TestUnknownDisposition(unittest.TestCase):
+    """A disposition outside the four reaches no branch of actions.act: it was a ledger row and nothing else, a silent
+    drop (triage/cycle v2's shadow decided "fille" on 2026-11-28)."""
+
+    _sig = {"source": "glitchtip", "alertname": "KeyError: 'x'", "fingerprint": "fp-1"}
+
+    def test_it_is_escalated_naming_what_the_model_said(self):
+        import triage
+        d, g = triage._gate({"disposition": "fille", "reason": "r", "file": {"title": "t"}}, self._sig, [])
+        self.assertEqual(d["disposition"], "escalate")
+        self.assertIn("'fille'", d["reason"])
+        self.assertTrue(d["question"])
+        self.assertTrue(g.startswith("u:downgraded"), g)
+
+    def test_the_four_leave_the_gates_string_as_it_was(self):
+        import triage
+        d, g = triage._gate({"disposition": "escalate", "reason": "r", "question": "q"}, self._sig, [])
+        self.assertEqual(d["disposition"], "escalate")
+        self.assertFalse(g.startswith("u:"), g)
+
+
 class TestAssistantFailover(unittest.TestCase):
     """RFC-0008: a LiteLLM error whose event names only the second machine's assistant is a failed-over call."""
 

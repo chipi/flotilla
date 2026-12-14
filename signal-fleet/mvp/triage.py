@@ -513,8 +513,18 @@ _GATES = {
 }
 
 
+DISPOSITIONS = ("dismiss", "cleanup", "file", "escalate")
+
+
 def _gate(d, signal, trace, edge_data=None):
     parts = []
+    # actions.act has a branch for each of the four and none for anything else: an unknown word was a ledger row and
+    # nothing more, a silent drop (v2's shadow decided "fille", 2026-11-28)
+    if d.get("disposition") not in DISPOSITIONS:
+        _to_escalate(d, f"disposition {d.get('disposition')!r} is none of {'/'.join(DISPOSITIONS)}",
+                     "The triager returned no valid disposition: what should happen to this signal?")
+        d["file"] = None
+        parts.append("u:downgraded")
     for name in _harness_cfg()["gates"]:
         short, fn = _GATES[name]
         d, res = fn(d, signal, trace, edge_data)
