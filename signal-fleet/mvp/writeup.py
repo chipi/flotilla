@@ -63,6 +63,8 @@ def pending(source_entries, own_entries, now, limit=MAX_PER_RUN):
 
 
 CURSOR = os.path.expanduser(os.environ.get("SF_WRITEUP_CURSOR", "~/signal-fleet/results/.writeup_cursor"))
+# the run's model spend, for flotillad's budget: the spec's run.spend_file names the same path under HOME
+SPEND = os.path.expanduser(os.environ.get("SF_WRITEUP_SPEND", "~/signal-fleet/results/.writeup_spend"))
 
 
 def cursor(own_entries, path=CURSOR):
@@ -115,7 +117,7 @@ def parse(raw):
 
 
 def write_one(entry, st, chat, environ):
-    """One write-up's ledger row: the alert's keys, triage's decision, and the four texts, or the refusal."""
+    """One write-up's ledger row (the alert's keys, triage's decision, and the four texts, or the refusal) and the call's cost."""
     row = entry["row"]
     slots = task_slots(row)
     system = st.render(STATION, "system", {}, fleet="triage", environ=environ)
@@ -132,13 +134,31 @@ def write_one(entry, st, chat, environ):
         out["outcome"] = "written"
     except Refused as e:
         out.update(outcome="refused", refused=str(e))
-    return out
+    return out, float(r.get("cost_usd") or 0.0)
 
 
-def run(environ, own=None, source=None, st=None, chat=None, now=None, cursor_path=CURSOR):
+def save_spend(usd, path=SPEND):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(f"{usd:.6f}\n")
+    except OSError as e:
+        print(f"WRITEUP the spend file: {e} (this run's ${usd:.6f} is not counted)", flush=True)
+
+
+def run(environ, own=None, source=None, st=None, chat=None, now=None, cursor_path=CURSOR, spend_path=SPEND):
     """One run. Returns (written, refused, waiting). A model call that fails transiently leaves its decision for the next
     run; a key or credit failure stops the run, as every later call would fail the same way. The cursor moves past what was
-    handled only, so a decision the run had no room for, or failed on, is read again next run."""
+    handled only, so a decision the run had no room for, or failed on, is read again next run. The spend file is written
+    whatever happens, a failed run's included, so the budget counts every call that cost something."""
+    spent = [0.0]
+    try:
+        return _run(environ, own, source, st, chat, now, cursor_path, spent)
+    finally:
+        save_spend(spent[0], spend_path)
+
+
+def _run(environ, own, source, st, chat, now, cursor_path, spent):
     import ledger
     import model_client
     import stations
@@ -166,11 +186,15 @@ def run(environ, own=None, source=None, st=None, chat=None, now=None, cursor_pat
             reached = owed[i - 1]["seq"]
             break
         try:
-            out = write_one(e, st, chat, environ)
-        except model_client.Transient as ex:
+            out, cost = write_one(e, st, chat, environ)
+        except model_client.ModelError as ex:
+            spent[0] += float((ex.record or {}).get("cost_usd") or 0.0)
+            if not isinstance(ex, model_client.Transient):
+                raise
             print(f"WRITEUP transient failure on {e['row'].get('occurrence_id')}: {ex}; next run", flush=True)
             reached = owed[i - 1]["seq"] if i else start
             break
+        spent[0] += cost
         own.append_entry("decision", out)
         written += out["outcome"] == "written"
         refused += out["outcome"] == "refused"

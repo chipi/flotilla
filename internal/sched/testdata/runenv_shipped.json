@@ -1161,5 +1161,18 @@
     "FLOTILLA_RUN_ID": "run-1",
     "FLOTILLA_STATIONS": "{\"schema_version\":1,\"version_limits\":{},\"stations\":{\"writeup\":{\"harness\":\"flotilla\",\"model\":\"triage-writeup\",\"tools\":\"none\",\"limits\":{\"max_turns\":1,\"timeout\":\"1m\",\"max_output_tokens\":0},\"texts\":{\"system\":{\"path\":\"writeup/v1/system.md\",\"sha256\":\"6133d6b1bc09e436c0e12a9d38985ce9e13d067626629a109ad5e53c726dc4fd\"},\"task\":{\"path\":\"writeup/v1/task.md\",\"sha256\":\"3f8d83c15031aa59a820e2871776eb255a8193631bd534117546cc2ed2c5174e\"}},\"tool_names\":[],\"gates\":[],\"hooks\":null,\"skills\":[]}}}",
     "TRACEPARENT": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+  },
+  "triage/writeup@v2": {
+    "FLEETD_BUDGET_LEFT": "1.5000",
+    "FLEETD_CYCLE_ID": "run-1",
+    "FLEETD_STAGE": "shadow",
+    "FLOTILLA_ENVIRONMENT": "test",
+    "FLOTILLA_MODELS": "{\"endpoints\":{\"gw\":{\"base_url\":\"http://gw/v1\",\"defaults\":{}}},\"aliases\":{\"triage-writeup\":{\"endpoint\":\"gw\",\"model\":\"m-triage-writeup\"}}}",
+    "FLOTILLA_OTLP_TRACES_URL": "http://otlp.example/v1/traces",
+    "FLOTILLA_ROUTINE": "triage/writeup",
+    "FLOTILLA_ROUTINE_VERSION": "2",
+    "FLOTILLA_RUN_ID": "run-1",
+    "FLOTILLA_STATIONS": "{\"schema_version\":1,\"version_limits\":{},\"stations\":{\"writeup\":{\"harness\":\"flotilla\",\"model\":\"triage-writeup\",\"tools\":\"none\",\"limits\":{\"max_turns\":1,\"timeout\":\"1m\",\"max_output_tokens\":0},\"texts\":{\"system\":{\"path\":\"writeup/v2/system.md\",\"sha256\":\"6133d6b1bc09e436c0e12a9d38985ce9e13d067626629a109ad5e53c726dc4fd\"},\"task\":{\"path\":\"writeup/v2/task.md\",\"sha256\":\"3f8d83c15031aa59a820e2871776eb255a8193631bd534117546cc2ed2c5174e\"}},\"tool_names\":[],\"gates\":[],\"hooks\":null,\"skills\":[]}}}",
+    "TRACEPARENT": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
   }
 }

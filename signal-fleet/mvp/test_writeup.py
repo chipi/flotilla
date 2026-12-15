@@ -64,6 +64,7 @@ class TestWriteup(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.cursor = os.path.join(self.tmp, "cursor")
+        self.spend = os.path.join(self.tmp, "spend")
         self.calls = []
 
     def chat(self, answer=GOOD):
@@ -71,13 +72,13 @@ class TestWriteup(unittest.TestCase):
             self.calls.append((alias, messages, kw))
             if isinstance(answer, Exception):
                 raise answer
-            return {"content": answer}
+            return {"content": answer, "cost_usd": 0.0003}
         return f
 
     def run_(self, source, own=None, answer=GOOD, st=None):
         own = own or Ledger()
         out = writeup.run({}, own=own, source=Ledger(source), st=st or Stations(), chat=self.chat(answer), now=NOW,
-                          cursor_path=self.cursor)
+                          cursor_path=self.cursor, spend_path=self.spend)
         return out, own
 
     def test_only_recent_grafana_decisions_get_one(self):
@@ -139,6 +140,31 @@ class TestWriteup(unittest.TestCase):
         self.assertEqual(writeup.cursor([], self.cursor), 7)
         self.assertEqual(writeup.cursor([{"kind": "decision", "row": {"source_seq": "12"}}], self.cursor), 12,
                          "the rows win when they are further on")
+
+    def spent(self):
+        with open(self.spend) as f:
+            return float(f.read())
+
+    # the budget counts what the run spent: without the spend file a run reports $0 (homelab, 2026-12-15: spend_usd 0 for a
+    # run whose one call cost $0.0003186)
+    def test_the_run_reports_its_spend(self):
+        self.run_([entry(1, "grafana:a@1"), entry(2, "grafana:b@1")])
+        self.assertAlmostEqual(self.spent(), 0.0006)
+        self.run_([entry(1, "glitchtip:X@1", source="glitchtip")])
+        self.assertEqual(self.spent(), 0.0, "a run with nothing to write spends nothing")
+
+    def test_a_run_that_stops_on_a_key_failure_still_reports_its_spend(self):
+        calls = []
+
+        def chat(alias, messages, **kw):
+            calls.append(1)
+            if len(calls) == 2:
+                raise model_client.AuthOrBilling("402", record={"cost_usd": 0.0})
+            return {"content": GOOD, "cost_usd": 0.0003}
+        with self.assertRaises(model_client.AuthOrBilling):
+            writeup.run({}, own=Ledger(), source=Ledger([entry(1, "grafana:a@1"), entry(2, "grafana:b@1")]), st=Stations(),
+                        chat=chat, now=NOW, cursor_path=self.cursor, spend_path=self.spend)
+        self.assertAlmostEqual(self.spent(), 0.0003)
 
 
 if __name__ == "__main__":

@@ -860,5 +860,15 @@
       "system.md": "6133d6b1bc09e436c0e12a9d38985ce9e13d067626629a109ad5e53c726dc4fd",
       "task.md": "3f8d83c15031aa59a820e2871776eb255a8193631bd534117546cc2ed2c5174e"
     }
+  },
+  "triage/writeup@v2": {
+    "routine_hash": "a523b8d4b114",
+    "version_hash": "277b147cf3016ef63eed39b1d998c2af89e3a1bb1daf20013c3c91133c0d64ef",
+    "legacy": false,
+    "manifest": {
+      "spec.yaml": "701954a1fc2b145c55eb321ef6a43daecd485b1d3da544ed4d3e6ab13cc499c6",
+      "system.md": "6133d6b1bc09e436c0e12a9d38985ce9e13d067626629a109ad5e53c726dc4fd",
+      "task.md": "3f8d83c15031aa59a820e2871776eb255a8193631bd534117546cc2ed2c5174e"
+    }
   }
 }

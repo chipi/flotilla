@@ -503,7 +503,9 @@ the cycle's ledger entries (never its filings, never to write); each write-up is
 ledger, keyed by the alert's occurrence, with `outcome` `written` or `refused` (the gates in
 `writeup.py` refuse anything but the four short English fields). It uses its own model alias,
 `triage-writeup`, which the installation maps, and nothing it writes leaves flotilla until the
-operator has judged a week of them.
+operator has judged a week of them. v1 reports no spend (its runs show $0, and only the gateway
+key's own cap limits it); v2 declares `spend_file`, so the routine's budget counts its calls. v2
+runs as a shadow on the triage shadow worker, which needs the same key.
 
 ## Known gaps (as of 2026-11-17)
 

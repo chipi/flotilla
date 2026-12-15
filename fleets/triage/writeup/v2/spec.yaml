@@ -1,0 +1,14 @@
+run:
+  command: python3 writeup.py
+  workdir: signal-fleet/mvp
+  timeout: 5m
+  spend_file: signal-fleet/results/.writeup_spend   # v2: the run reports its model spend, so the routine's budget counts it
+stations:
+  writeup:
+    harness: flotilla
+    model: triage-writeup
+    prompts: {system: system.md, task: task.md}
+    tools: none
+    tool_names: []
+    gates: []
+    limits: {max_turns: 1, timeout: 1m}
