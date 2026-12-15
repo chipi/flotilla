@@ -1966,6 +1966,54 @@ class TestDecisionTurns(unittest.TestCase):
         self.assertEqual(header, "\t".join(actions.LEDGER_COLS), "the TSV header is unchanged")
 
 
+class TestAlertLabelsInTheLedger(unittest.TestCase):
+    """The ledger kept an alert's name, never its labels (which box, container, rule, severity), so no alert decision could be
+    judged or replayed from it (triage plan step 2, 2026-12-15). The store row carries a Grafana signal's labels; the TSV,
+    whose header is its readers' contract, does not."""
+
+    def _rows(self, sig):
+        import tempfile
+        import filing
+        rows = []
+
+        class Client:
+            def append_entry(self, kind, row):
+                rows.append(row)
+        orig = (actions.config.LEDGER, filing._ledger_client, os.environ.get("SF_LEDGER_BACKEND"))
+        with tempfile.TemporaryDirectory() as tmp:
+            actions.config.LEDGER = os.path.join(tmp, "dispositions.tsv")
+            filing._ledger_client = lambda: Client()
+            os.environ["SF_LEDGER_BACKEND"] = "api"
+            try:
+                actions.ledger_append(sig, {"disposition": "file", "reason": "r", "_meta": {}})
+                with open(actions.config.LEDGER) as f:
+                    header = f.readline().rstrip("\n")
+            finally:
+                actions.config.LEDGER, filing._ledger_client = orig[0], orig[1]
+                if orig[2] is None:
+                    os.environ.pop("SF_LEDGER_BACKEND", None)
+                else:
+                    os.environ["SF_LEDGER_BACKEND"] = orig[2]
+        self.assertEqual(header, "\t".join(actions.LEDGER_COLS), "the TSV header is unchanged")
+        return rows[0]
+
+    def test_a_grafana_signal_keeps_its_labels(self):
+        labels = {"alertname": "Container near its memory limit on prod (>85%)", "instance": "host-a", "name": "player-api",
+                  "severity": "warning", "__alert_rule_uid__": "prod-mem-limit"}
+        row = self._rows({"fingerprint": "grafana:f", "source": "grafana", "alertname": labels["alertname"], "labels": labels})
+        self.assertEqual(json.loads(row["alert_labels"]), labels)
+
+    def test_a_glitchtip_signal_gets_none(self):
+        row = self._rows({"fingerprint": "glitchtip:X-1", "source": "glitchtip", "alertname": "E", "labels": {"project": "x"}})
+        self.assertNotIn("alert_labels", row)
+
+    def test_the_labels_are_capped(self):
+        labels = {f"k{i}": "v" * 100 for i in range(100)}
+        row = self._rows({"fingerprint": "grafana:f", "source": "grafana", "alertname": "a", "labels": labels})
+        self.assertLessEqual(len(row["alert_labels"]), actions.ALERT_LABELS_MAX)
+        self.assertTrue(row["alert_labels"].endswith("…"))
+
+
 class TestLangfuseJoin(unittest.TestCase):
     """2026-10-15: every triage landed in Langfuse twice, as two unrelated traces: the fleet's
     own trace (context, no cost) and the gateway's per-call generations (model, usage, cost,

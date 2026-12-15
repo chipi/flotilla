@@ -24,6 +24,14 @@ LEDGER_COLS = ["ts", "occurrence_id", "fingerprint", "source", "alertname",
                "prompt_sha", "gates", "n_probes", "certainty", "reason",
                "signal_count", "cycle_id", "stage"]
 TURN_KEYS = ("turns", "quirks", "cap_hits")   # a decision's model turns (triage._finish), on the store row only
+# A Grafana signal's labels (which box, container, rule, severity), as JSON on the store row only: without them no alert
+# decision could be judged or replayed from the ledger (triage plan step 2, 2026-12-15). Capped, as a row is one cell each.
+ALERT_LABELS_MAX = 2000
+
+
+def _alert_labels(signal):
+    s = json.dumps(signal.get("labels") or {}, sort_keys=True, ensure_ascii=False)
+    return s if len(s) <= ALERT_LABELS_MAX else s[:ALERT_LABELS_MAX - 1] + "…"
 
 
 def _now():
@@ -70,6 +78,8 @@ def ledger_append(signal, disp, followup=""):
         # the store keeps a row whole and every reader takes its columns by name, so these ride along there;
         # the TSV header is the ledger's contract (a changed header archives the file), so they stay out of it
         entry.update({k: _cell(meta[k]) for k in TURN_KEYS if k in meta})
+        if signal.get("source") == "grafana":
+            entry["alert_labels"] = _alert_labels(signal)
         filing._ledger_client().append_entry(kind, entry)
     with open(config.LEDGER, "a") as f:
         if new:
