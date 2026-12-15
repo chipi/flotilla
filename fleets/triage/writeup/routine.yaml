@@ -1,0 +1,16 @@
+fleet: triage
+routine: writeup
+description: >-
+  A short write-up of each Grafana alert triage/cycle decided: what fired, the evidence triage cited, the
+  probable cause and what to check next, one model call each on the station writeup. It reads
+  triage/cycle's ledger (reads) and writes each write-up to its own, keyed by the alert's occurrence. It
+  acts on nothing and nothing leaves flotilla (triage plan step 3, 2026-12-15).
+enabled: true
+worker: triage
+trigger: {every: 10m}
+reads: [triage/cycle]
+autonomy: record
+max_autonomy: record
+budget:
+  day_usd: 1
+freshness: 35m

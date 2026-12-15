@@ -220,6 +220,7 @@ type routineFile struct {
 	Worker       string      `yaml:"worker"`
 	Trigger      Trigger     `yaml:"trigger"`
 	Detects      []string    `yaml:"detects"`
+	Reads        []string    `yaml:"reads"`
 	Autonomy     string      `yaml:"autonomy"`
 	MaxAutonomy  string      `yaml:"max_autonomy"`
 	Budget       Budget      `yaml:"budget"`
@@ -305,7 +306,7 @@ func loadFolder(p string) (*Routine, error) {
 	sort.Ints(nums)
 
 	base := &Routine{Fleet: rf.Fleet, Routine: rf.Routine, Description: rf.Description, Enabled: rf.Enabled, Worker: rf.Worker,
-		Trigger: rf.Trigger, Detects: rf.Detects, Autonomy: rf.Autonomy, MaxAutonomy: rf.MaxAutonomy, Budget: rf.Budget,
+		Trigger: rf.Trigger, Detects: rf.Detects, Reads: rf.Reads, Autonomy: rf.Autonomy, MaxAutonomy: rf.MaxAutonomy, Budget: rf.Budget,
 		Freshness: rf.Freshness, Resume: rf.Resume, BriefSection: rf.BriefSection, Chain: rf.Chain, Acceptance: rf.Acceptance,
 		ShadowWorker: rf.ShadowWorker, State: rf.State, Repo: rf.Repo, Path: p}
 	base.normalizeLevels()

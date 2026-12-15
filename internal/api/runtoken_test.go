@@ -77,6 +77,44 @@ func TestARunTokenWritesUnderItsOwnNamespaceWhateverTheRequestNames(t *testing.T
 	}
 }
 
+// A routine that declares another's ledger in reads reads that ledger's entries; its filings, its counts and every write stay
+// the run's own (triage plan step 3: triage/writeup reads triage/cycle's decisions).
+func TestARunReadsTheEntriesOfALedgerItsRoutineDeclares(t *testing.T) {
+	srv := newServer(t, func(j *spec.Routine) { j.Reads = []string{"bugfix/fix"} })
+	reg := runtoken.New()
+	srv.RunTokens = reg
+	ts := httptest.NewServer(srv.WorkerHandler())
+	t.Cleanup(ts.Close)
+	ctx := context.Background()
+	if _, err := srv.Store.AppendEntry(ctx, "bugfix/fix", "decision", map[string]string{"occurrence_id": "theirs"}, "b-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Store.WriteFiling(ctx, "bugfix/fix", map[string]string{"fingerprint": "theirs", "issue": "1"}, "b-1"); err != nil {
+		t.Fatal(err)
+	}
+	tok := issue(t, reg, runtoken.Run{ID: "run-1"})
+	c, out := call(t, ts, "GET", "/v1/ledger/entries?ns=bugfix/fix", tok, "")
+	es, _ := out["entries"].([]any)
+	if c != 200 || len(es) != 1 || es[0].(map[string]any)["row"].(map[string]any)["occurrence_id"] != "theirs" {
+		t.Fatalf("the declared ledger's entries: %d %v", c, out)
+	}
+	if c, out := call(t, ts, "GET", "/v1/ledger/filings?ns=bugfix/fix", tok, ""); c != 200 || len(out["filings"].([]any)) != 0 {
+		t.Fatalf("its filings are not read: the run's own came back: %d %v", c, out)
+	}
+	if c, out := call(t, ts, "POST", "/v1/ledger/entries?ns=bugfix/fix", tok, `{"kind":"decision","row":{"occurrence_id":"mine"}}`); c != 200 {
+		t.Fatalf("append: %d %v", c, out)
+	}
+	if es, _ := srv.Store.Entries(ctx, "bugfix/fix", 0, 0); len(es) != 1 {
+		t.Fatalf("a write never lands in the declared ledger: %+v", es)
+	}
+	if es, _ := srv.Store.Entries(ctx, "triage/cycle", 0, 0); len(es) != 1 || es[0].Row["occurrence_id"] != "mine" {
+		t.Fatalf("the write is the run's own: %+v", es)
+	}
+	if c, out := call(t, ts, "GET", "/v1/ledger/entries?ns=ops/other", tok, ""); c != 200 || len(out["entries"].([]any)) != 1 {
+		t.Fatalf("an undeclared ledger reads as the run's own: %d %v", c, out)
+	}
+}
+
 func TestARunTokenIsRevokedWhenTheRunEnds(t *testing.T) {
 	ts, _, reg := runServer(t)
 	tok := issue(t, reg, runtoken.Run{ID: "run-1"})

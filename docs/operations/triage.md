@@ -494,6 +494,17 @@ A version of the triage routine that is not live runs beside it as a shadow (ADR
 the same input, its own worker, the read environment only, its decisions recorded as pairs and
 never filed. The live ledger it reads is the one as of the live run's input.
 
+## Write-ups (triage/writeup)
+
+A separate routine, at `record` and nothing above it, writes a short note on each Grafana alert the
+cycle decided (the triage plan's step 3, 2026-12-15): what fired, the evidence triage cited, the
+probable cause and what to check first. It declares `reads: [triage/cycle]`, so its runs may read
+the cycle's ledger entries (never its filings, never to write); each write-up is a row of its own
+ledger, keyed by the alert's occurrence, with `outcome` `written` or `refused` (the gates in
+`writeup.py` refuse anything but the four short English fields). It uses its own model alias,
+`triage-writeup`, which the installation maps, and nothing it writes leaves flotilla until the
+operator has judged a week of them.
+
 ## Known gaps (as of 2026-11-17)
 
 | Gap | Effect | Status |

@@ -1,0 +1,13 @@
+run:
+  command: python3 writeup.py
+  workdir: signal-fleet/mvp
+  timeout: 5m
+stations:
+  writeup:
+    harness: flotilla
+    model: triage-writeup
+    prompts: {system: system.md, task: task.md}
+    tools: none
+    tool_names: []
+    gates: []
+    limits: {max_turns: 1, timeout: 1m}

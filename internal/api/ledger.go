@@ -18,8 +18,8 @@ const maxLedgerBody = 1 << 20     // one row, with room
 const maxLedgerImport = 256 << 20 // a namespace's whole history, once
 
 // ledgerNS is the namespace of a request. A run's own token names it: the routine key recorded on the run when it started, and
-// whatever ?ns= says is ignored (and logged when it differs), so no run can read or write under another routine's or version's
-// name. Any other caller names it in ?ns=.
+// whatever ?ns= says is ignored (and logged when it differs), so no run can write under another routine's or version's name, or
+// read one, except the entries of a ledger its routine declares in reads (declaredRead). Any other caller names it in ?ns=.
 func (s *Server) ledgerNS(w http.ResponseWriter, r *http.Request, who Caller) (string, bool) {
 	ns := r.URL.Query().Get("ns")
 	if who.Run != nil {
@@ -107,15 +107,46 @@ func (s *Server) ledgerWriteFiling(w http.ResponseWriter, r *http.Request, who C
 	writeJSON(w, 200, map[string]any{"seq": seq})
 }
 
-func (s *Server) ledgerEntries(w http.ResponseWriter, r *http.Request, who Caller) {
-	ns, ok := s.ledgerNS(w, r, who)
-	if !ok {
-		return
+// declaredRead is the namespace a run's request names when its routine declares it in reads: another routine's ledger, which the run
+// may read the entries of, as they are now. "" for anything else, which ledgerNS then answers with the run's own.
+func (s *Server) declaredRead(r *http.Request, who Caller) string {
+	ns := r.URL.Query().Get("ns")
+	if who.Run == nil || ns == "" || ns == who.Run.Key() {
+		return ""
 	}
+	j, err := s.routineByID(who.Run.Routine)
+	if err != nil {
+		return ""
+	}
+	for _, id := range j.Reads {
+		if id == ns {
+			return ns
+		}
+	}
+	return ""
+}
+
+func (s *Server) ledgerEntries(w http.ResponseWriter, r *http.Request, who Caller) {
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	limit := 5000
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 && v <= 5000 {
 		limit = v
+	}
+	if other := s.declaredRead(r, who); other != "" {
+		es, err := s.Store.Entries(r.Context(), other, after, limit)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if es == nil {
+			es = []store.Entry{}
+		}
+		writeJSON(w, 200, map[string]any{"entries": es})
+		return
+	}
+	ns, ok := s.ledgerNS(w, r, who)
+	if !ok {
+		return
 	}
 	var es []store.Entry
 	var err error

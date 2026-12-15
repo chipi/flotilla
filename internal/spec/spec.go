@@ -133,6 +133,10 @@ type Routine struct {
 	// The model aliases (flotillad.yaml models) this routine may call (security T4): its runs get only
 	// these in FLOTILLA_MODELS, so an alias it does not name does not exist for it. Default none.
 	Models []string `yaml:"models"`
+	// The other routines' ledgers its runs may read (triage plan step 3, 2026-12-15): a run reads and writes its own
+	// ledger, and reads the entries of a routine listed here, never its filings and never to write. A live routine's id,
+	// never a version's (@vN). Default none.
+	Reads []string `yaml:"reads"`
 	// The brief's section a monitor's summary lines go to (RFC-0012 §4): a monitor may report up to 20
 	// lines with its detections, and the brief written after its run shows them under this title. Only
 	// a monitor (one that detects) has one.
@@ -812,6 +816,19 @@ func (j *Routine) validateRoutine(bad func(string, ...any)) {
 		if !caseFieldRe.MatchString(k) {
 			bad("detects: %q is not a case kind", k)
 		}
+	}
+	seenRead := map[string]bool{}
+	for _, id := range j.Reads {
+		f, r, ok := strings.Cut(id, "/")
+		switch {
+		case !ok || !nameRe.MatchString(f) || !nameRe.MatchString(r):
+			bad("reads: %q is not a routine's id, fleet/routine", id)
+		case id == j.ID():
+			bad("reads: %q is the routine itself, whose ledger it reads anyway", id)
+		case seenRead[id]:
+			bad("reads: %q is listed twice", id)
+		}
+		seenRead[id] = true
 	}
 	if len(j.Detects) > 0 && j.OnEvent() {
 		bad("detects: a routine on cases acts on them; a monitor runs on time")

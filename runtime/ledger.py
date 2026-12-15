@@ -8,6 +8,9 @@
   client.append_entry("decision" | "recurrence", row)
   client.entries(after=0, limit=5000)
   client.counts(); client.import_ledger(filings, entries)
+  ledger.Client(client.url, client.token, "triage/cycle", client.run_id).entries(after=0)
+                                                    # another routine's entries, when the run's routine declares
+                                                    # it in `reads`; anything else answers with the run's own
 
 Workers never open the database: flotillad serves the ledger on its workers' listener. Any failure is
 LedgerUnavailable, and a caller that needs dedup stops on it: a fleet never files without dedup.

@@ -17,10 +17,11 @@ import (
 // a routine.update event for each field that moved, and -check says so before the deploy.
 
 // RoutineFields is the routine's own fields as a map from the field's name in routine.yaml to its canonical JSON (the YAML value decoded to plain
-// values and encoded with sorted keys), so a Go type or tag never changes a recorded snapshot. Every field is present, an unset one as null or [].
+// values and encoded with sorted keys), so a Go type or tag never changes a recorded snapshot. Every field is present, an unset one as null or [],
+// except one added after the snapshots began (addedLater): present only when set, so its arrival does not move every routine's hash.
 func (j *Routine) RoutineFields() map[string]string {
 	rf := routineFile{Fleet: j.Fleet, Routine: j.Routine, Description: j.Description, Enabled: j.Enabled, Worker: j.Worker, Trigger: j.Trigger,
-		Detects: j.Detects, Autonomy: j.Autonomy, MaxAutonomy: j.MaxAutonomy, Budget: j.Budget, Freshness: j.Freshness, Resume: j.Resume,
+		Detects: j.Detects, Reads: j.Reads, Autonomy: j.Autonomy, MaxAutonomy: j.MaxAutonomy, Budget: j.Budget, Freshness: j.Freshness, Resume: j.Resume,
 		BriefSection: j.BriefSection, Chain: j.Chain, Acceptance: j.Acceptance, ShadowWorker: j.ShadowWorker, State: j.State, Repo: j.Repo}
 	out := map[string]string{}
 	rv, rt := reflect.ValueOf(rf), reflect.TypeOf(rf)
@@ -44,10 +45,16 @@ func (j *Routine) RoutineFields() map[string]string {
 			out[name] = "null"
 			continue
 		}
+		if addedLater[name] && (string(jb) == "null" || string(jb) == "[]") {
+			continue
+		}
 		out[name] = string(jb)
 	}
 	return out
 }
+
+// addedLater is the routine fields added after routine_snapshots began recording (schema 33).
+var addedLater = map[string]bool{"reads": true}
 
 // FieldsHash is the hash of a RoutineFields map: sha256 over its sorted (name, value) pairs.
 func FieldsHash(m map[string]string) string {

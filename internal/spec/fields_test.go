@@ -59,3 +59,29 @@ func TestRoutineFieldsAreTheRoutinesOwnAndNameWhatMoved(t *testing.T) {
 		t.Fatalf("a string is shown unquoted: %v", d)
 	}
 }
+
+// reads came after the snapshots (2026-12-15): a routine without it keeps the snapshot it had, so the deploy that adds the field
+// writes no routine.update for every routine; one that declares it records it. A bad entry fails the load.
+func TestReadsIsInTheSnapshotOnlyWhenDeclared(t *testing.T) {
+	d := t.TempDir()
+	writeFolder(t, d)
+	a := loadOne(t, d).RoutineFields()
+	if _, ok := a["reads"]; ok {
+		t.Fatalf("an undeclared reads is in the snapshot: %v", a)
+	}
+	write(t, d, "triage/cycle/routine.yaml", folderRoutine+"reads: [triage/other]\n")
+	r := loadOne(t, d)
+	if len(r.Reads) != 1 || r.Reads[0] != "triage/other" {
+		t.Fatalf("reads: %v", r.Reads)
+	}
+	if diff := DiffFields(a, r.RoutineFields()); len(diff) != 1 || diff[0] != `reads (none) -> ["triage/other"]` {
+		t.Fatalf("%v", diff)
+	}
+	for bad, why := range map[string]string{"[triage/cycle]": "the routine itself", "[other]": "not a routine's id",
+		"[triage/cycle@v2]": "not a routine's id", "[triage/other, triage/other]": "listed twice"} {
+		write(t, d, "triage/cycle/routine.yaml", folderRoutine+"reads: "+bad+"\n")
+		if _, err := Load(d); err == nil || !strings.Contains(err.Error(), why) {
+			t.Errorf("reads: %s: %v, want %q", bad, err, why)
+		}
+	}
+}
