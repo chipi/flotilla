@@ -1,8 +1,8 @@
 fleet: triage
 routine: writeup
 description: >-
-  A short write-up of each Grafana alert triage/cycle decided: what fired, the evidence triage cited, the
-  probable cause and what to check next, one model call each on the station writeup. It reads
+  Notes on triaged Grafana alerts. What fired, the evidence triage cited, the probable cause
+  and what to check next, one model call each on the station writeup. It reads
   triage/cycle's ledger (reads) and writes each write-up to its own, keyed by the alert's occurrence. It
   acts on nothing and nothing leaves flotilla (triage plan step 3, 2026-12-15).
 enabled: true
