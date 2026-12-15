@@ -246,7 +246,7 @@ workers:
 # the candidate triage needs a candidate model; bugfix/fix clones the repo, installs its toolchain and runs a
 # coding agent on a real model through many tool calls: a stand-in for that would show the stand-in, not
 # flotilla. Its unit tests cover it on local repos (bugfix/test_fix.py); here its intake opens the case.
-disabled_routines: [bugfix/fix$DEMO_DISABLED$SHADOW_HELD]
+disabled_routines: [bugfix/fix, triage/writeup$DEMO_DISABLED$SHADOW_HELD]   # triage/writeup: its write-ups are covered by signal-fleet/mvp/test_writeup.py; here only its alias must resolve
 models:
   endpoints:
     gateway: {base_url: "http://litellm:8080/v1", kind: litellm, key_env: E2E_LLM_KEY, defaults: {tools: native, json: object, cost: reported}}
@@ -262,6 +262,7 @@ models:
     meetings-notes: {endpoint: gateway, model: fleet-meetings-notes}   # RFC-0014 case 3: meetings/notes' station extract
     reads-answer: {endpoint: gateway, model: fleet-reads-answer}   # RFC-0014 §4.8: e2e/reads' station; the key is E2E_LLM_KEY on the reads worker and on the shadow worker
     knowledge-answer: {endpoint: gateway, model: fleet-knowledge-answer}   # RFC-0014 case 1: knowledge/answer's station
+    triage-writeup: {endpoint: gateway, model: fleet-triage-writeup}   # the triage plan step 3: triage/writeup's station writeup
 directory: {source: file, path: /run/flotilla/people.yaml}
 limits: {platform_per_hour: $E2E_PLATFORM_CAP}   # the suite spends 12 of the hour's executions before section ask (see there); production keeps the default 10
 hosts: {listen: "0.0.0.0:8487",ca_dir: /run/flotilla, server_names: [flotillad], heartbeat: 2s, signing_key_file: /run/flotilla/signing.key, signing_key_id: e2e1}
