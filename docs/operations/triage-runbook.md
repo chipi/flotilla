@@ -133,8 +133,10 @@ file) and is in [Deployment](../architecture/deployment.md); the triage-specific
 4. **Deploy** `deploy/server/deploy.sh sha-<7>` (section 3). The routine comes up at `record`:
    check that new ledger rows say `stage` = `shadow`, and that the shadow day looks right (the
    section 4 checks).
-5. **Promote to `propose`:** `docker exec flotillad flotilla autonomy triage/cycle propose --reason
-   "..."`. The change is recorded with its actor.
+5. **Promote to `propose`:** the operator, on the routine's page in the UI, or with their own token
+   (section 3): `docker exec -i -e FLOTILLA_TOKEN_FILE=/dev/stdin flotillad flotilla autonomy
+   triage/cycle propose --reason "..." < <operator token file>`. The change is recorded with its
+   actor.
 6. **Surfaces:** Grafana alert rules and dashboards are provisioned from the installation's ops
    repo, not
    from this one. After any rule change, its drift check must report no drift.
@@ -142,8 +144,18 @@ file) and is in [Deployment](../architecture/deployment.md); the triage-specific
 
 ## 3. Day-to-day operation
 
-Run the CLI inside the control plane: `docker exec flotillad flotilla <command>` (it reads its
-token from the container).
+Run the CLI inside the control plane: `docker exec flotillad flotilla <command>`. On its own it
+uses the container's `cli.token`, an **agent** token: reads, pause and STOP work, and an operator's
+command answers `HTTP 403: only an operator may do this; an agent never can`. The operator's
+commands include an autonomy change, `resume`, `start` after a STOP, and a version's `promote`,
+`rollback` and `retire` (the subcommands themselves: `flotilla promote ROUTINE vN`, not `flotilla
+versions promote`). The simplest way to run them is the routine's page in the UI. From the host,
+pass the operator's token on stdin, so it is never in the process list:
+
+```sh
+docker exec -i -e FLOTILLA_TOKEN_FILE=/dev/stdin flotillad flotilla promote triage/writeup v2 \
+  --autonomy record --reason "..." < <operator token file>
+```
 
 | Task | How |
 | --- | --- |
