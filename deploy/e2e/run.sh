@@ -1740,7 +1740,7 @@ $D cp flotilla-e2e-host:/usr/local/libexec/flotilla-host/flotilla-host "$WORK/in
 cmp -s "$WORK/release.bin" "$WORK/installed.bin" && [ "$(hx flotilla-e2e-host stat -c '%a %U' /usr/local/libexec/flotilla-host/flotilla-host)" = "755 root" ] \
   && hx flotilla-e2e-host test ! -e /var/db/flotilla-host/update/ready \
   && ok "the installed binary is flotillad's signed build byte for byte, root's and 755; the new build cleared its stage" \
-  || bad "installed: $(ls -l "$WORK/release.bin" "$WORK/installed.bin" 2>&1) $(hx flotilla-e2e-host ls -l /var/db/flotilla-host/update 2>&1)"
+  || bad "installed: cmp=$(cmp "$WORK/release.bin" "$WORK/installed.bin" 2>&1 && echo same) mode=$(hx flotilla-e2e-host stat -c '%a %U' /usr/local/libexec/flotilla-host/flotilla-host 2>&1) ready=$(hx flotilla-e2e-host test -e /var/db/flotilla-host/update/ready && echo present || echo gone) $(ls -l "$WORK/release.bin" "$WORK/installed.bin" 2>&1) $(hx flotilla-e2e-host ls -l /var/db/flotilla-host/update 2>&1)"
 # the build CI ships pins the committed release key, not the e2e's: the same signed build staged again is refused by it
 hx flotilla-e2e-host sh -c 'mkdir -p /tmp/rel' && $D cp "$WORK/release.bin" flotilla-e2e-host:/tmp/rel/flotilla-host >/dev/null \
   && $D cp flotillad:/opt/flotilla/host-releases/flotilla-host-linux-$E2E_ARCH.manifest "$WORK/release.manifest" >/dev/null \
