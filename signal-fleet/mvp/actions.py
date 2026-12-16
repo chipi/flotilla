@@ -274,7 +274,8 @@ def event_facts(signal, disp, fetch=False):
             s = None
     if not isinstance(s, dict):
         return {}
-    facts = {"environment": s.get("environment") or "", "release": s.get("code_version") or s.get("release") or ""}
+    facts = {"environment": s.get("environment") or "", "release": s.get("code_version") or s.get("release") or "",
+             "frame_modules": s.get("frame_modules") or []}
     return {k: v for k, v in facts.items() if v}
 
 

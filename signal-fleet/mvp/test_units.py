@@ -2483,6 +2483,56 @@ class TestRepoFor(unittest.TestCase):
         self.assertEqual(self._r("glitchtip:SHOP-PROD-1P"), "example/shop")
         self.assertEqual(self._r("glitchtip:LITELLM-PROD-4"), "example/ops")
 
+    def test_the_longest_prefix_wins(self):
+        self.assertEqual(self._r("glitchtip:PLAYER-MCP-3"), "example/common")
+        self.assertEqual(self._r("glitchtip:PLAYER-API-7"), "example/api", "PLAYER-API has no entry of its own: PLAYER's")
+
+    # ROADMAP T0.11 (the operator, 2026-12-16): an error goes to the repo whose code raised it
+    def _c(self, fp, mods):
+        return filing.repo_for({"fingerprint": fp, "source": "glitchtip", "event_facts": {"frame_modules": mods}})
+
+    def test_the_crash_site_most_mapped_package_of_the_root_cause_routes(self):
+        # PLAYER-API-7's shape: the api's server calls the player's extension, which raises
+        self.assertEqual(self._c("glitchtip:PLAYER-API-7", [["fastapi", "example_api", "example_player", "sqlalchemy"]]),
+                         "example/player")
+        # the root cause (first) wins over the wrapper that logged it
+        self.assertEqual(self._c("glitchtip:PLAYER-API-6", [["example_common", "httpx"], ["fastapi", "example_api"]]),
+                         "example/common")
+
+    def test_a_stack_with_no_mapped_package_falls_back_to_the_project(self):
+        self.assertEqual(self._c("glitchtip:PLAYER-1A", [["starlette", "mcp"]]), "example/api")
+        self.assertEqual(self._c("glitchtip:PLAYER-20", [["", ""]]), "example/api")
+        self.assertEqual(self._c("glitchtip:SHOP-PROD-1", []), "example/shop")
+
+    def test_a_release_named_after_its_code_routes_when_no_frame_does(self):
+        # PLAYER-1A's shape: an MCP server's error in the PLAYER project, frames only in libraries, release example-api@2.7.0
+        sig = {"fingerprint": "glitchtip:PLAYER-MCP-1A", "source": "glitchtip",
+               "event_facts": {"frame_modules": [["starlette", "mcp"]], "release": "example-api@2.7.0.dev0"}}
+        self.assertEqual(filing.repo_for(sig), "example/api")
+        sig["event_facts"]["release"] = "sha-4e19386"
+        self.assertEqual(filing.repo_for(sig), "example/common", "a release with no name: the project prefix")
+        sig["event_facts"]["frame_modules"] = [["example_player"]]
+        sig["event_facts"]["release"] = "example-api@2.7.0"
+        self.assertEqual(filing.repo_for(sig), "example/player", "a frame's package comes before the release")
+
+    def test_a_grafana_alert_still_routes_by_instance(self):
+        sig = {"fingerprint": "grafana:x", "labels": {"instance": "prod-edge"}, "event_facts": {"frame_modules": [["example_player"]]}}
+        self.assertEqual(filing.repo_for(sig), "example/api")
+
+
+class TestFrameModules(unittest.TestCase):
+    def test_a_frames_package_is_its_modules_first_part_or_its_path_after_site_packages(self):
+        import correlate
+        ev = {"entries": [{"type": "exception", "data": {"values": [
+            {"type": "Inner", "stacktrace": {"frames": [
+                {"module": "fastapi.routing"}, {"module": "example_player.api.episodes"},
+                {"filename": "/usr/lib/python3/site-packages/sqlalchemy/engine/base.py"},
+                {"filename": "assets/player-KcReKnR8.js"}]}},
+            {"type": "Outer", "stacktrace": {"frames": [{"module": "example_api.server"}]}}]}}]}
+        self.assertEqual(correlate._summarize_event(ev)["frame_modules"],
+                         [["fastapi", "example_player", "sqlalchemy", ""], ["example_api"]])
+        self.assertEqual(correlate._summarize_event({})["frame_modules"], [])
+
 
 class TestEdgeGate(unittest.TestCase):
     def _d(self):

@@ -5,10 +5,19 @@
     "LITELLM": "example/ops",
     "API": "example/api",
     "PLAYER": "example/api",
+    "PLAYER-MCP": "example/common",
     "GI-KG-VIEWER": "example/api",
     "EVALS": "example/evals",
     "SITE-A": "example/site",
     "SITE-B": "example/site"
+  },
+  "code_repo_map": {
+    "example_player": "example/player",
+    "example_common": "example/common",
+    "example_api": "example/api"
+  },
+  "release_repo_map": {
+    "example-api": "example/api"
   },
   "instance_repo_map": {
     "prod-edge": "example/api"

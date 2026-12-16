@@ -7,6 +7,13 @@
   "instance_repo_map": {
     "prod-api": "example/api"
   },
+  "code_repo_map": {
+    "example_shop": "example/shop",
+    "example_api": "example/api"
+  },
+  "release_repo_map": {
+    "example-api": "example/api"
+  },
   "ops_repo": "example/ops",
   "glitchtip_org": "example",
   "chain_repos": ["example/shop"],

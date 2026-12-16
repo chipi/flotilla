@@ -393,7 +393,22 @@ def group_key_for(alertname, title="", project=""):
 # grafana-source signals: route by instance label (which BOX the symptom is
 # on), the installation's instance_repo_map; any other box falls through to its ops_repo.
 INSTANCE_REPO_MAP = dict(installation.get("instance_repo_map", {}))
+# glitchtip errors: the stack's top-level package -> the repo that holds that code (code_repo); none: the project prefix
+CODE_REPO_MAP = dict(installation.get("code_repo_map", {}))
+# a release's name (before @) -> its repo, after the stack and before the project prefix
+RELEASE_REPO_MAP = dict(installation.get("release_repo_map", {}))
 OPS_REPO_DEFAULT = installation.get("ops_repo", "")
+
+
+def code_repo(frame_modules):
+    """The repo whose code raised the error (ROADMAP T0.11, the operator 2026-12-16): the crash-site-most frame of the
+    root cause whose top-level package is in the installation's code_repo_map, then of each wrapping exception in turn;
+    "" when no frame names a mapped package (a library-only stack, or a client with no module paths)."""
+    for mods in frame_modules or []:
+        for mod in reversed(mods or []):
+            if mod in CODE_REPO_MAP:
+                return CODE_REPO_MAP[mod]
+    return ""
 
 
 def repo_for(signal):
@@ -401,11 +416,20 @@ def repo_for(signal):
     if fp.startswith("grafana:"):
         inst = (signal.get("labels") or {}).get("instance", "")
         return INSTANCE_REPO_MAP.get(inst, OPS_REPO or OPS_REPO_DEFAULT)
+    facts = signal.get("event_facts") or {}
+    by_code = code_repo(facts.get("frame_modules"))
+    if by_code:
+        return by_code
+    # a release named after its code (podcast-scraper@2.7.0) when no frame names a package: an MCP server's tool errors
+    release = str(facts.get("release") or "")
+    if "@" in release and release.split("@", 1)[0] in RELEASE_REPO_MAP:
+        return RELEASE_REPO_MAP[release.split("@", 1)[0]]
     proj = re.sub(r"^glitchtip:", "", fp).rsplit("-", 1)[0]
-    proj = re.sub(r"-(DEV|STAGING|\d+)$", "", proj)
-    for prefix, repo in REPO_MAP.items():
-        if proj.upper().startswith(prefix):
-            return repo
+    proj = re.sub(r"-(DEV|STAGING|\d+)$", "", proj).upper()
+    # the longest prefix wins, so PLAYER-API is not taken by PLAYER
+    for prefix in sorted(REPO_MAP, key=len, reverse=True):
+        if proj.startswith(prefix):
+            return REPO_MAP[prefix]
     return OPS_REPO or OPS_REPO_DEFAULT
 
 

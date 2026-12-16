@@ -110,6 +110,8 @@ def _summarize_event(e):
     for val in values:
         for fr in ((val.get("stacktrace") or {}).get("frames") or [])[-4:]:
             frames.append(f"{fr.get('filename')}:{fr.get('lineNo')} {fr.get('function')}")
+    # each frame's top-level package, root cause first, each list caller first (filing.repo_for routes by it: T0.11)
+    frame_modules = [[_top_module(fr) for fr in ((val.get("stacktrace") or {}).get("frames") or [])] for val in values]
     code_version = tags.get("release") or e.get("release") or ""
     return {
         "platform": e.get("platform"), "culprit": e.get("culprit"),
@@ -124,8 +126,21 @@ def _summarize_event(e):
         "release": tags.get("release"), "code_version": code_version,  # #6
         # OTel id first: contexts.trace is the Sentry SDK's own trace, absent from VictoriaTraces
         "trace_id": tags.get("trace_id") or trace.get("trace_id"),
-        "tags": tags, "frames": frames[-6:],
+        "tags": tags, "frames": frames[-6:], "frame_modules": frame_modules,
     }
+
+
+def _top_module(fr):
+    """A frame's top-level package: its module's first part (closelistening_player.api.x -> closelistening_player), else
+    the first path part after site-packages or /src/ in its filename, else ""."""
+    mod = fr.get("module") or ""
+    if mod and "/" not in mod:
+        return mod.split(".")[0]
+    path = (fr.get("absPath") or fr.get("filename") or mod).replace("\\", "/")
+    for marker in ("site-packages/", "dist-packages/", "/src/"):
+        if marker in path:
+            return path.split(marker, 1)[1].split("/")[0]
+    return ""
 
 
 def _event_summary(issue_id):
