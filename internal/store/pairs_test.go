@@ -100,6 +100,31 @@ func TestPairsOfLedgerDecisions(t *testing.T) {
 	}
 }
 
+// A decision with no disposition (triage/writeup's rows say outcome) is compared by its outcome on both sides: the live side read only
+// disposition, so every pair of triage/writeup v2 read "" against "written" and differed (homelab, 2026-12-16).
+func TestALedgerDecisionWithAnOutcomeAndNoDispositionPairsByItsOutcome(t *testing.T) {
+	s, ctx := pairWorld(t)
+	if _, err := s.AppendEntry(ctx, "triage/cycle", "decision", map[string]string{"fingerprint": "fp-1", "outcome": "written"}, "live-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEntry(ctx, "triage/cycle", "decision", map[string]string{"fingerprint": "fp-2", "outcome": "written"}, "live-1"); err != nil {
+		t.Fatal(err)
+	}
+	shadowRec(t, s, "live-1", "s-1", "fp-1", "decision", `{"fingerprint":"fp-1","outcome":"written"}`)
+	shadowRec(t, s, "live-1", "s-1", "fp-2", "decision", `{"fingerprint":"fp-2","outcome":"refused","refused":"the answer is not JSON"}`)
+	ps, err := s.Pairs(ctx, PairQuery{Routine: "triage/cycle", Version: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := byKey(ps)
+	if p := m["live-1|fp-1"]; !p.Same || p.Live.Outcome != "written" || p.Live.Text != "written" {
+		t.Fatalf("the same outcome is the same: %+v %+v", p.Live, p.Shadow)
+	}
+	if p := m["live-1|fp-2"]; p.Same || p.Live.Outcome != "written" || p.Shadow.Outcome != "refused" || p.Shadow.Detail != "the answer is not JSON" {
+		t.Fatalf("another outcome differs, and says why: %+v %+v", p.Live, p.Shadow)
+	}
+}
+
 // A case: the live plan (sent to a host or not) against the shadow's plan and the action it would have run.
 func TestPairsOfCasePlans(t *testing.T) {
 	s, ctx := pairWorld(t)

@@ -229,7 +229,7 @@ func shadowSides(recs []ShadowRecord, version int, hash, runID string) map[strin
 			if o == "" {
 				o = str("outcome")
 			}
-			sd.Outcome, sd.Text, sd.Detail = o, o, cut(firstOf(str("reason"), str("detail")), 160)
+			sd.Outcome, sd.Text, sd.Detail = o, o, cut(firstOf(str("reason"), str("detail"), str("refused")), 160)
 		case "plan":
 			sd := side(r)
 			sd.Outcome = PairOutcomePlan + ":" + str("action")
@@ -311,7 +311,8 @@ func (s *Store) liveSides(ctx context.Context, inputKey string, version int, has
 		var row map[string]string
 		_ = json.Unmarshal([]byte(raw), &row)
 		sd := mk(at)
-		sd.Outcome, sd.Text, sd.Detail = row["disposition"], row["disposition"], cut(row["reason"], 160)
+		o := firstOf(row["disposition"], row["outcome"]) // as the shadow side reads it: a row with no disposition is compared by its outcome
+		sd.Outcome, sd.Text, sd.Detail = o, o, cut(firstOf(row["reason"], row["detail"], row["refused"]), 160)
 		out[sub] = sd
 	}
 	rows.Close()
